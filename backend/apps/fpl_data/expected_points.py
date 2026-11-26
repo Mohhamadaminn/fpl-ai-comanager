@@ -28,11 +28,15 @@ independent of each other, so the total's range is a little narrower than realit
 Data enters through a `Dataset` (plain Python lists), so everything below the loaders is pure and can be
 tested, or backtested for any past gameweek, without a database.
 """
+import json
 import logging
 import math
+import threading
+import time
 from dataclasses import dataclass, field
 
-from django.db.models import Max, Sum
+from django.db.models import Count, Max, Sum
+from rest_framework.utils.encoders import JSONEncoder
 
 from .compare_engine import (
     PHOTO_URL,
@@ -593,13 +597,16 @@ def _profile_and_contexts(dataset, prep, pid):
     return profile, contexts
 
 
-def predict_gameweek(dataset, target_gw, player_ids, availability=None, with_pmf=False):
+def predict_gameweek(dataset, target_gw, player_ids, availability=None, with_pmf=False, prep=None):
     """{player id: {"xp", "low", "high", "p_play", "fixtures", "low_data"[, "pmf"]}} for the target gameweek,
     using only data from earlier gameweeks (so it can be run for past gameweeks too).
 
-    availability: {player id: 0-1}; players not in it count as fully available."""
+    availability: {player id: 0-1}; players not in it count as fully available.
+    prep: the result of prepare(dataset, target_gw) when the caller already has it (the web endpoint
+    reuses one for every request; leave it out and it is built here)."""
     availability = availability or {}
-    prep = prepare(dataset, target_gw)
+    if prep is None:
+        prep = prepare(dataset, target_gw)
     out = {}
     for pid in player_ids:
         profile, contexts = _profile_and_contexts(dataset, prep, pid)
@@ -905,9 +912,79 @@ def _engine_views(players, target):
     return out
 
 
+# ---------------------------------------------------------------------------
+# Inputs shared by every squad check
+# ---------------------------------------------------------------------------
+# load_dataset + prepare read every finished appearance of every player and fit the team model, and the
+# result is the same for every user. Doing that on each request is what limits how many people can
+# check their squad at once, so it is built once per worker process and reused until the data changes
+# (new finished stats or fixture results) or BUNDLE_TTL passes (player prices / ownership change).
+BUNDLE_TTL = 5 * 60
+RESULT_TTL = 5 * 60          # a squad's finished result (availability news only refreshes every few hours)
+
+
+@dataclass
+class _Bundle:
+    version: tuple
+    built_at: float
+    dataset: Dataset
+    prep: "Prepared"
+    data_through: int | None
+    captain_pool: list
+
+
+_bundle = None
+_bundle_lock = threading.Lock()
+
+
+def _data_version(target_gw):
+    """Cheap fingerprint of everything load_dataset reads that changes during a season."""
+    stats = PlayerGameweekStat.objects.filter(
+        is_final=True, minutes__gt=0, gameweek__fpl_id__lt=target_gw
+    ).aggregate(n=Count("id"), last=Max("id"))
+    fixtures = Fixture.objects.filter(finished=True).aggregate(n=Count("id"))
+    return (target_gw, stats["n"], stats["last"], fixtures["n"])
+
+
+def clear_bundle():
+    """Forget the shared inputs (for tests, or after a manual data fix)."""
+    global _bundle
+    with _bundle_lock:
+        _bundle = None
+
+
+def get_bundle(target_gw):
+    global _bundle
+    version = _data_version(target_gw)
+    current = _bundle
+    if current and current.version == version and time.monotonic() - current.built_at < BUNDLE_TTL:
+        return current
+    # One thread rebuilds; the others wait for it instead of all rebuilding the same thing at once.
+    with _bundle_lock:
+        current = _bundle
+        if current and current.version == version and time.monotonic() - current.built_at < BUNDLE_TTL:
+            return current
+        dataset = load_dataset(target_gw)
+        prep = prepare(dataset, target_gw)
+        _bundle = _Bundle(
+            version=version,
+            built_at=time.monotonic(),
+            dataset=dataset,
+            prep=prep,
+            data_through=max((r["gw"] for rs in dataset.rows.values() for r in rs), default=None),
+            captain_pool=[
+                (float(price), float(own))
+                for price, own in Player.objects.filter(position__in=CAPTAIN_POSITIONS, total_points__gt=0)
+                .values_list("price", "selected_by_percent")
+            ],
+        )
+        return _bundle
+
+
 def get_squad_expected_points(team_input):
     # imported here: squad_insights imports this module's siblings, keep the import graph one-directional
-    from .squad_insights import _load_squad, parse_team_id
+    from . import squad_insights
+    from .squad_insights import _load_squad, parse_team_id, squad_fingerprint
 
     team_id = parse_team_id(team_input)
     if team_id is None:
@@ -922,19 +999,34 @@ def get_squad_expected_points(team_input):
     if not players:
         raise ValueError("Could not match that squad to the player data yet.")
 
-    dataset = load_dataset(target.fpl_id)
+    bundle = get_bundle(target.fpl_id)
+    result_key = f"squad:xp:v1:{team_id}:{squad_fingerprint(slots)}:{':'.join(map(str, bundle.version))}"
+    try:
+        cached = squad_insights.redis_client.get(result_key)
+        if cached:
+            return json.loads(cached)
+    except Exception:
+        logger.warning("Squad xp cache read failed", exc_info=True)
+
+    result = _build_squad_expected_points(target, players, slots, picks_name, pending, bundle)
+    try:
+        squad_insights.redis_client.set(result_key, json.dumps(result, cls=JSONEncoder), ex=RESULT_TTL)
+    except Exception:
+        logger.warning("Squad xp cache write failed", exc_info=True)
+    return result
+
+
+def _build_squad_expected_points(target, players, slots, picks_name, pending, bundle):
+    dataset = bundle.dataset
     results = predict_gameweek(
         dataset,
         target.fpl_id,
         [p.id for p in players],
         availability={p.id: _availability(p)["multiplier"] for p in players},
+        prep=bundle.prep,
     )
 
-    pool = [
-        (float(price), float(own))
-        for price, own in Player.objects.filter(position__in=CAPTAIN_POSITIONS, total_points__gt=0)
-        .values_list("price", "selected_by_percent")
-    ]
+    pool = bundle.captain_pool
     entries = sorted(
         (
             _player_entry(
@@ -963,7 +1055,7 @@ def get_squad_expected_points(team_input):
     if vice:
         vice["is_vice_captain"] = True
 
-    data_through = max((r["gw"] for rs in dataset.rows.values() for r in rs), default=None)
+    data_through = bundle.data_through
     xi_range = xi_estimate(starters, captain)
 
     captain_block = None

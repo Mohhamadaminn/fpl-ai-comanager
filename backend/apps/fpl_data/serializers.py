@@ -13,8 +13,9 @@ class PlayerListSerializer(serializers.ModelSerializer):
         ]
 
 class ComparePlayersRequestSerializer(serializers.Serializer):
-    player_a_id = serializers.IntegerField()
-    player_b_id = serializers.IntegerField()
+    # Bounded: a huge number would overflow the database integer and end as a server error.
+    player_a_id = serializers.IntegerField(min_value=1, max_value=2_147_483_647)
+    player_b_id = serializers.IntegerField(min_value=1, max_value=2_147_483_647)
     lang = serializers.ChoiceField(choices=["en", "fa"], default="en")
     horizon = serializers.IntegerField(min_value=1, max_value=5, default=1)
  

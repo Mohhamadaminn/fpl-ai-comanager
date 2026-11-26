@@ -21,3 +21,9 @@ class LLMBurstThrottle(_PerIPThrottle):
 
 class LLMDailyThrottle(_PerIPThrottle):
     scope = "llm_daily"
+
+
+class PublicReadThrottle(_PerIPThrottle):
+    """Generous per-IP cap for the cheap public reads (player search, team list)."""
+
+    scope = "public_read"

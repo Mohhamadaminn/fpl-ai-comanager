@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { searchPlayers, getTeams } from "../api/compare";
+import { lockScroll } from "../utils/scrollLock";
 import CustomSelect from "./CustomSelect";
 import TeamBadge from "./TeamBadge";
 import PlayerPhoto from "./PlayerPhoto";
@@ -39,13 +41,7 @@ function PlayerPickerModal({ lockedPosition, excludeId, onSelect, onClose }) {
   }, []);
 
   // Keep the page behind the modal from scrolling on touch devices.
-  useEffect(() => {
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previous;
-    };
-  }, []);
+  useEffect(() => lockScroll(), []);
 
   const fetchPlayers = useCallback((targetPage) => {
     setLoading(true);
@@ -66,7 +62,7 @@ function PlayerPickerModal({ lockedPosition, excludeId, onSelect, onClose }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search, position, team, sort]);
 
-  return (
+  return createPortal(
     <div className="picker-overlay" onClick={onClose}>
       <div
         className="picker-modal"
@@ -162,7 +158,8 @@ function PlayerPickerModal({ lockedPosition, excludeId, onSelect, onClose }) {
           </button>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

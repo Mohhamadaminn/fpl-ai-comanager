@@ -156,8 +156,10 @@ function ComparePlayers() {
 
           <div className="compare-cards">
             {[entryA, entryB].map((entry) => {
-              // A player who is ruled out is never shown as the better pick.
-              const isWinner = entry.id === result.winner_id && entry.recommended !== false;
+              // A player who is ruled out is never shown as the better pick, and when the scores are
+              // level nobody is (the API then sends no winner_id).
+              const isWinner =
+                !result.tie && entry.id === result.winner_id && entry.recommended !== false;
               return (
                 <div
                   key={entry.id}
@@ -193,10 +195,17 @@ function ComparePlayers() {
             })}
           </div>
 
-          {result.close_call && (
+          {result.tie ? (
             <p className="compare-close-note">
-              {closeCallText(entryA.score, entryB.score)}
+              It's a tie: both players have the same score, so neither is the better pick. Use the
+              stats below to decide.
             </p>
+          ) : (
+            result.close_call && (
+              <p className="compare-close-note">
+                {closeCallText(entryA.score, entryB.score)}
+              </p>
+            )
           )}
 
           <p className="compare-score-explain">

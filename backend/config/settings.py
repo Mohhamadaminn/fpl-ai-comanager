@@ -31,7 +31,7 @@ SECRET_KEY = os.environ.get('SECRET_KEY')
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get('DEBUG', 'False') == 'True'
 
-ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', '').split(',')
+ALLOWED_HOSTS = [h.strip() for h in os.environ.get('ALLOWED_HOSTS', '').split(',') if h.strip()]
 
 
 TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN')
@@ -116,6 +116,10 @@ DATABASES = {
         'PASSWORD': os.environ.get('DB_PASSWORD'),
         'HOST': 'db',
         'PORT': '5432',
+        # Keep each thread's connection open between requests instead of reconnecting every time
+        # (0 = old behaviour). gunicorn.conf.py turns this on for the web process only.
+        'CONN_MAX_AGE': int(os.environ.get('DB_CONN_MAX_AGE', '0')),
+        'CONN_HEALTH_CHECKS': True,
     }
 }
 
@@ -204,6 +208,11 @@ REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': [
         'rest_framework_simplejwt.authentication.JWTAuthentication',
     ],
+    # JSON only in production: the browsable API would publish an HTML form for every endpoint.
+    'DEFAULT_RENDERER_CLASSES': (
+        ['rest_framework.renderers.JSONRenderer', 'rest_framework.renderers.BrowsableAPIRenderer']
+        if DEBUG else ['rest_framework.renderers.JSONRenderer']
+    ),
     # Number of reverse proxies in front of Django (the nginx `web` service = 1).
     # DRF then takes the client IP from the Nth-from-last X-Forwarded-For entry
     # instead of trusting the whole, client-controllable header.
@@ -214,6 +223,8 @@ REST_FRAMEWORK = {
         # Per-IP limits for endpoints that can trigger Groq and FPL API calls.
         'llm_burst': os.environ.get('LLM_THROTTLE_BURST', '10/minute'),
         'llm_daily': os.environ.get('LLM_THROTTLE_DAILY', '200/day'),
+        # Cheap public reads (player search, team list): a generous per-IP cap against scraping / floods.
+        'public_read': os.environ.get('PUBLIC_READ_THROTTLE', '120/minute'),
     },
 }
 
@@ -245,6 +256,16 @@ CELERY_TASK_TIME_LIMIT = int(os.environ.get('CELERY_TASK_TIME_LIMIT', '660'))
 # makes up to 2 attempts, so keep the gunicorn/nginx timeouts above ~2x that.
 GROQ_TIMEOUT_SECONDS = float(os.environ.get('GROQ_TIMEOUT_SECONDS', '20'))
 GROQ_MAX_RETRIES = int(os.environ.get('GROQ_MAX_RETRIES', '1'))
+# Calls that are only wording polish (the squad-check reasons) fail fast and are not retried: the
+# template text is already good, so nobody should wait 20+ seconds for a nicer sentence.
+GROQ_OPTIONAL_TIMEOUT_SECONDS = float(os.environ.get('GROQ_OPTIONAL_TIMEOUT_SECONDS', '6'))
+
+# Global cap on LLM calls from the web endpoints, on top of the per-IP throttles (many IPs add up).
+# When it is used up, or the LLM failed recently (circuit breaker), the endpoints use their built-in
+# template wording instead. See apps/fpl_data/llm.py.
+LLM_GLOBAL_PER_MINUTE = int(os.environ.get('LLM_GLOBAL_PER_MINUTE', '30'))
+LLM_GLOBAL_PER_DAY = int(os.environ.get('LLM_GLOBAL_PER_DAY', '1000'))
+LLM_COOLDOWN_SECONDS = int(os.environ.get('LLM_COOLDOWN_SECONDS', '30'))
 
 # How many Telegram updates the bot processes at the same time.
 BOT_CONCURRENT_UPDATES = int(os.environ.get('BOT_CONCURRENT_UPDATES', '8'))
@@ -290,7 +311,18 @@ if HAS_WHITENOISE:
         "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
     }
 
+# Browser-facing hardening that is safe over plain HTTP too.
+X_FRAME_OPTIONS = 'DENY'
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = 'same-origin'
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = 'Lax'
+CSRF_COOKIE_SAMESITE = 'Lax'
+
 if os.environ.get('USE_HTTPS', 'False') == 'True':
     SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+    # Tell browsers to use HTTPS only. Starts at one hour so a mistake is cheap; raise
+    # SECURE_HSTS_SECONDS (e.g. 31536000) once HTTPS works everywhere.
+    SECURE_HSTS_SECONDS = int(os.environ.get('SECURE_HSTS_SECONDS', '3600'))

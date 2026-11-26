@@ -3,10 +3,15 @@ import json
 import logging
 import re
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
+from django.conf import settings
 from django.db.models import Sum
+from redis.exceptions import LockError
 
+from .fpl_http import FPL_WEB_TIMEOUT, fpl_session
+from .llm import is_llm_outage, llm_allowed, llm_record_failure, make_groq_client
 from .models import Gameweek, Player, PlayerGameweekStat, Fixture
 from .compare_engine import (
     PHOTO_URL,
@@ -25,7 +30,6 @@ from .compare_engine import (
 )
 from .services import (
     _substitute_player_placeholders,
-    client,
     redis_client,
     sanitize_markdown,
 )
@@ -112,6 +116,9 @@ POPULATION_TTL = 30 * 60
 REASON_TTL = 6 * 60 * 60
 SQUAD_TTL = 2 * 60
 POOL_TTL = 30 * 60
+MISSING_TEAM_TTL = 60
+SQUAD_LOCK_SECONDS = 25        # most a thread may hold the per-team lock (FPL calls are timed out well before)
+SQUAD_LOCK_WAIT_SECONDS = 15   # most another request waits for it before fetching on its own
 
 TRANSFERS_URL = "https://fantasy.premierleague.com/api/entry/{team_id}/transfers/"
 
@@ -167,26 +174,53 @@ def _numbers(text):
 # ---------------------------------------------------------------------------
 # Input parsing
 # ---------------------------------------------------------------------------
+MAX_TEAM_ID = 99_999_999   # FPL team ids are far below this; anything bigger is junk, not a team
+
+
 def parse_team_id(text):
-    """Accepts a plain ID or an official FPL link (.../entry/<id>/...)."""
+    """Accepts a plain ID or an official FPL link (.../entry/<id>/...). None for anything else,
+    including numbers that cannot be a real team (they would only waste cache keys and FPL calls)."""
     text = (text or "").strip()
-    match = re.search(r"/entry/(\d+)", text)
+    match = re.search(r"/entry/(\d{1,9})(?!\d)", text)
     if match:
-        return int(match.group(1))
-    if text.isdigit():
-        return int(text)
-    return None
+        team_id = int(match.group(1))
+    elif text.isascii() and text.isdigit() and len(text) <= 9:
+        team_id = int(text)
+    else:
+        return None
+    return team_id if 1 <= team_id <= MAX_TEAM_ID else None
+
+
+def squad_fingerprint(slots):
+    """Short stable hash of a squad ({element id: slot}); part of the per-squad cache keys."""
+    return hashlib.sha1(",".join(f"{k}:{v}" for k, v in sorted(slots.items())).encode()).hexdigest()[:12]
 
 
 def _fetch_squad(team_id, gameweek_fpl_id):
     """Wraps accounts.services.get_manager_gameweek_state with friendly errors."""
     from apps.accounts.services import get_manager_gameweek_state
 
+    # A 404 is remembered for a minute (per team AND gameweek: FPL also answers 404 for a gameweek whose
+    # picks are not published yet, and the caller then tries the previous one). Without this, anyone
+    # could make the server hit the FPL API again and again with made-up team ids.
+    missing_key = f"squad:missing:{team_id}:{gameweek_fpl_id}"
+    try:
+        if redis_client.get(missing_key):
+            raise ValueError("Team not found. Check the link or ID.")
+    except ValueError:
+        raise
+    except Exception:
+        logger.warning("Missing-team cache read failed", exc_info=True)
+
     try:
         return get_manager_gameweek_state(team_id, gameweek_fpl_id)
     except requests.HTTPError as exc:
         code = exc.response.status_code if exc.response is not None else None
         if code == 404:
+            try:
+                redis_client.set(missing_key, 1, ex=MISSING_TEAM_TTL)
+            except Exception:
+                logger.warning("Missing-team cache write failed", exc_info=True)
             raise ValueError("Team not found. Check the link or ID.")
         raise ValueError("The FPL service returned an error. Try again in a moment.")
     except requests.RequestException:
@@ -200,9 +234,7 @@ def _pending_transfers(team_id, after_gw):
     """Transfers made for gameweeks after `after_gw` (public FPL endpoint), oldest first.
     Any failure returns [] so the squad simply falls back to the last known picks."""
     try:
-        response = requests.get(
-            TRANSFERS_URL.format(team_id=team_id), timeout=8, headers={"User-Agent": "Mozilla/5.0"}
-        )
+        response = fpl_session().get(TRANSFERS_URL.format(team_id=team_id), timeout=FPL_WEB_TIMEOUT)
         response.raise_for_status()
         rows = response.json()
     except (requests.RequestException, ValueError):
@@ -245,6 +277,39 @@ def _load_squad(team_id, target):
     gameweek (or the last finished one) and the transfers made since then are applied on top. The
     starting XI for the target gameweek is only known after its deadline, so slots are inherited."""
     cache_key = f"squad:slots:v2:{team_id}:{target.fpl_id}"
+    hit = _cached_squad(cache_key)
+    if hit:
+        return hit
+
+    # Single flight: the page asks for the squad check AND the lineup at the same moment, and several
+    # visitors can paste the same team. Without a lock every one of those requests misses the cache together
+    # and calls the FPL API itself. With it, one request fetches and the others wait a moment and read the
+    # cache. If Redis is unavailable, or the wait runs out, the request just fetches on its own.
+    lock, locked = None, False
+    try:
+        lock = redis_client.lock(
+            f"lock:{cache_key}", timeout=SQUAD_LOCK_SECONDS, blocking_timeout=SQUAD_LOCK_WAIT_SECONDS
+        )
+        locked = lock.acquire()
+    except Exception:
+        logger.warning("Squad lock failed; fetching without it", exc_info=True)
+    try:
+        if locked:
+            hit = _cached_squad(cache_key)   # filled by whoever held the lock before us
+            if hit:
+                return hit
+        return _fetch_and_cache_squad(team_id, target, cache_key)
+    finally:
+        if locked:
+            try:
+                lock.release()
+            except LockError:
+                pass    # it expired while we worked; nothing to release
+            except Exception:
+                logger.warning("Squad lock release failed", exc_info=True)
+
+
+def _cached_squad(cache_key):
     try:
         cached = redis_client.get(cache_key)
         if cached:
@@ -253,7 +318,10 @@ def _load_squad(team_id, target):
                     data["picks_gw"], data["pending"], data.get("bank"))
     except Exception:
         logger.warning("Squad slots cache read failed", exc_info=True)
+    return None
 
+
+def _fetch_and_cache_squad(team_id, target, cache_key):
     candidates = []
     current = Gameweek.objects.filter(is_current=True, fpl_id__lt=target.fpl_id).first()
     if current:
@@ -946,6 +1014,10 @@ def _template_reason(title_key, kind, ev, window_len):
     return TEMPLATES[key].format(**_facts(ev, window_len))
 
 
+# Fast-failing client for the optional polish above (the shared `client` keeps the longer limits).
+polish_client = make_groq_client(timeout=settings.GROQ_OPTIONAL_TIMEOUT_SECONDS, max_retries=0)
+
+
 def _rewrite_reason(base, lang):
     """Optional LLM polish. Falls back to `base` on any problem, or if the numbers change."""
     digest = hashlib.sha1(f"{lang}|{base}".encode("utf-8")).hexdigest()
@@ -970,8 +1042,13 @@ Rewrite the note below in {language_word} as 2-3 friendly, natural sentences.
 Note: {base}
 
 Respond ONLY with valid JSON: {{"reason": "<2-3 sentences>"}}"""
+    # The template sentence is already a complete answer, so this call is optional: it is skipped when the
+    # global LLM budget is used up or the LLM failed a moment ago, and it never waits longer than
+    # GROQ_OPTIONAL_TIMEOUT_SECONDS (no retries).
+    if not llm_allowed():
+        return base
     try:
-        response = client.chat.completions.create(
+        response = polish_client.chat.completions.create(
             model="openai/gpt-oss-120b",
             messages=[{"role": "user", "content": prompt}],
             temperature=0.3,
@@ -981,8 +1058,10 @@ Respond ONLY with valid JSON: {{"reason": "<2-3 sentences>"}}"""
         if raw.startswith("```"):
             raw = raw.replace("```json", "", 1).replace("```", "").strip()
         text = json.loads(raw).get("reason", "").strip()
-    except Exception:
+    except Exception as exc:
         logger.warning("Squad reason rewrite failed, using template", exc_info=True)
+        if is_llm_outage(exc):
+            llm_record_failure()
         return base
 
     placeholder = _PLACEHOLDER_RE.search(base)
@@ -1007,11 +1086,13 @@ Respond ONLY with valid JSON: {{"reason": "<2-3 sentences>"}}"""
 # Output
 # ---------------------------------------------------------------------------
 def _insight(title_key, kind, ev, window_ids, lang, replacement=None, replacement_options=None, strength="strong",
-             replacement_budget=None, bank=None):
+             replacement_budget=None, bank=None, reason=None):
+    """`reason`: the finished sentence when the caller already produced it (get_squad_insights rewrites
+    both cards' reasons in parallel); otherwise it is built here."""
     player = ev["player"]
     n = len(window_ids)
-    base = _template_reason(title_key, kind, ev, n)
-    reason = _rewrite_reason(base, lang)
+    if reason is None:
+        reason = _rewrite_reason(_template_reason(title_key, kind, ev, n), lang)
     reason = sanitize_markdown(_substitute_player_placeholders(reason, {player.id: player.web_name}))
     t = ev["totals"]
     return {
@@ -1077,7 +1158,7 @@ def get_squad_insights(team_input, lang="en"):
     gameweek, window_ids = _target_and_window()
     slots, picks_name, pending, bank = _load_squad(team_id, gameweek)
 
-    squad_key = hashlib.sha1(",".join(f"{k}:{v}" for k, v in sorted(slots.items())).encode()).hexdigest()[:12]
+    squad_key = squad_fingerprint(slots)
     cache_key = f"squad:insights:v11:{team_id}:{squad_key}:{gameweek.fpl_id}:{lang}"
     try:
         cached = redis_client.get(cache_key)
@@ -1090,19 +1171,36 @@ def get_squad_insights(team_input, lang="en"):
     evals, env = _collect_evals(starters, gameweek, window_ids)
     chance, move_on = _classify(evals)
 
+    # Both cards' sentences are polished by the LLM at the same time instead of one after the other, so the
+    # slowest case costs one timeout, not two. The polish does no database work, so plain threads are safe.
+    n = len(window_ids)
+    chance_kind = chance and ("mild" if chance[1] == "mild" else "underperforming")
+    bases = []
+    if chance:
+        bases.append(_template_reason("another_chance", chance_kind, chance[0], n))
+    if move_on:
+        bases.append(_template_reason("move_on", move_on[1], move_on[0], n))
+    if len(bases) > 1:
+        with ThreadPoolExecutor(max_workers=len(bases)) as pool:
+            reasons = list(pool.map(lambda b: _rewrite_reason(b, lang), bases))
+    else:
+        reasons = [_rewrite_reason(b, lang) for b in bases]
+    reasons = iter(reasons)
+
     insights = []
     if chance:
         chance_ev, chance_strength = chance
         insights.append(_insight(
-            "another_chance", "mild" if chance_strength == "mild" else "underperforming",
-            chance_ev, window_ids, lang, strength=chance_strength,
+            "another_chance", chance_kind,
+            chance_ev, window_ids, lang, strength=chance_strength, reason=next(reasons),
         ))
     if move_on:
         move_ev, move_kind, move_strength = move_on
         options = _suggest_replacements(move_ev, squad_players, gameweek, window_ids, env, bank)
         insights.append(_insight("move_on", move_kind, move_ev, window_ids, lang,
                                  options[0] if options else None, options, strength=move_strength,
-                                 replacement_budget=_replacement_budget(move_ev["player"], bank), bank=bank))
+                                 replacement_budget=_replacement_budget(move_ev["player"], bank), bank=bank,
+                                 reason=next(reasons)))
     result = {
         "gameweek": gameweek.name,
         "squad_gameweek": picks_name,

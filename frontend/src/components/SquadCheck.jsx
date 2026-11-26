@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { getSquadExpectedPoints, getSquadInsights } from "../api/compare";
+import { lockScroll } from "../utils/scrollLock";
 import PlayerPhoto from "./PlayerPhoto";
 import SquadXp from "./SquadXp";
 
@@ -64,20 +66,36 @@ function budgetExplanation(playerName, playerPrice, budget, bank) {
 }
 
 function ReplacementModal({ player, options, budget, bank, onClose }) {
+  const closeRef = useRef(null);
+
+  // Keep onClose in a ref so the effect below runs once per opening (the parent passes a new function
+  // on every render, which would otherwise unlock and re-lock the page scroll each time).
+  const onCloseRef = useRef(onClose);
   useEffect(() => {
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    onCloseRef.current = onClose;
+  });
+
+  useEffect(() => {
+    const unlock = lockScroll();
+    const opener = document.activeElement;
+    closeRef.current?.focus({ preventScroll: true });
     const onKey = (e) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") onCloseRef.current();
     };
     document.addEventListener("keydown", onKey);
     return () => {
-      document.body.style.overflow = previous;
+      unlock();
       document.removeEventListener("keydown", onKey);
+      // Give focus back to the button that opened the dialog, without scrolling the page.
+      if (opener instanceof HTMLElement) opener.focus({ preventScroll: true });
     };
-  }, [onClose]);
+  }, []);
 
-  return (
+  // Rendered into <body>, not inside the card. The results block above is animated (fadeInUp keeps a
+  // transform on it), and a `position: fixed` element inside a transformed ancestor is positioned
+  // against that ancestor instead of the screen. That is what made the dialog sit inside the page,
+  // get cut off and stop scrolling.
+  return createPortal(
     <div className="picker-overlay" onClick={onClose}>
       <div
         className="picker-modal replacement-modal"
@@ -88,7 +106,7 @@ function ReplacementModal({ player, options, budget, bank, onClose }) {
       >
         <div className="picker-header">
           <h3>Replacements for {player.name}</h3>
-          <button className="picker-close" aria-label="Close" onClick={onClose}>✕</button>
+          <button ref={closeRef} className="picker-close" aria-label="Close" onClick={onClose}>✕</button>
         </div>
 
         <p className="replacement-modal-note">
@@ -121,7 +139,8 @@ function ReplacementModal({ player, options, budget, bank, onClose }) {
           ))}
         </ul>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

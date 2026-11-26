@@ -1,4 +1,5 @@
 import bisect
+import math
 import re
 import hashlib
 import json
@@ -8,6 +9,7 @@ import statistics
 from collections import Counter
 from django.db.models import Count, Max, Q, Sum
 
+from .llm import is_llm_outage, llm_allowed, llm_record_failure
 from .models import Fixture, Gameweek, Player, PlayerGameweekStat, Team
 from .services import (
     COMPARISON_RESPONSE_SCHEMA,
@@ -1137,10 +1139,20 @@ def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minut
 # ---------------------------------------------------------------------------
 # Public entry point
 # ---------------------------------------------------------------------------
-def _pick_winner(entry_a, entry_b):
+def _scores_tied(score_a, score_b):
+    """True when the two scores look identical on screen. The page shows whole numbers (JavaScript's
+    Math.round, i.e. halves round up), so the tie rule uses the same rounding: two players who both read
+    "46" must not be presented as one of them having an edge."""
+    return math.floor(score_a + 0.5) == math.floor(score_b + 0.5)
+
+
+def _pick_winner(entry_a, entry_b, tie=False):
     """(winner_id, ruled_out_override, caution). A player who is ruled out for the next gameweek is
     never the recommended pick, whatever his numbers. If both are out, or the winner is only
-    doubtful, the higher score still wins but a caution explains the risk."""
+    doubtful, the higher score still wins but a caution explains the risk.
+
+    tie: the scores are level on screen. The returned id is then only an internal reference (A for an
+    exact tie) and the caller must not present it as a pick; doubts are reported for either player."""
     out_a = entry_a["availability"]["multiplier"] <= 0
     out_b = entry_b["availability"]["multiplier"] <= 0
     by_score = entry_a if entry_a["score"] >= entry_b["score"] else entry_b
@@ -1153,6 +1165,13 @@ def _pick_winner(entry_a, entry_b):
     if out_a and out_b:
         caution = "Both players are ruled out for the next gameweek. Neither is a good pick right now."
         return by_score["id"], False, caution
+    if tie:
+        doubtful = [e["name"] for e in (entry_a, entry_b) if e["availability"]["multiplier"] < 1]
+        if doubtful:
+            caution = (f"{' and '.join(doubtful)} {'is' if len(doubtful) == 1 else 'are'} doubtful for the next "
+                       "gameweek. Check the latest news before choosing.")
+            return by_score["id"], False, caution
+        return by_score["id"], False, None
     if by_score["availability"]["multiplier"] < 1:
         caution = (f"{by_score['name']} has the higher score but is doubtful for the next gameweek. "
                    "Check the latest news before choosing him.")
@@ -1214,14 +1233,17 @@ def compare_players(player_a_id: int, player_b_id: int, lang: str = "en", horizo
         for e in (entry_a, entry_b):
             del e["breakdown"]["dc_recent"]
 
-    winner_id, ruled_out_override, caution = _pick_winner(entry_a, entry_b)
+    tied = _scores_tied(entry_a["score"], entry_b["score"])
+    winner_id, ruled_out_override, caution = _pick_winner(entry_a, entry_b, tied)
+    # Level scores mean there is no better pick. A player who is ruled out still loses to the other one.
+    tie = tied and not ruled_out_override
     margin = round(abs(entry_a["score"] - entry_b["score"]), 2)
-    close_call = False if ruled_out_override else margin < CLOSE_CALL_MARGIN
+    close_call = False if ruled_out_override else (tie or margin < CLOSE_CALL_MARGIN)
 
     try:
         verdict = generate_comparison_verdict(
             entry_a, entry_b, winner_id, gameweek, lang, close_call, horizon,
-            ruled_out_override=ruled_out_override,
+            ruled_out_override=ruled_out_override, tie=tie,
         )
     except Exception:
         logger.exception("Comparison verdict generation failed")
@@ -1233,7 +1255,8 @@ def compare_players(player_a_id: int, player_b_id: int, lang: str = "en", horizo
         "gameweek": label,
         "horizon": len(covered),
         "gameweeks": covered,
-        "winner_id": winner_id,
+        "winner_id": None if tie else winner_id,   # no winner when the scores are level
+        "tie": tie,
         "margin": margin,
         "close_call": close_call,
         "caution": caution,
@@ -1355,7 +1378,7 @@ def _verdict_consistent(text, claims, facts, has_notes):
     return True
 
 
-def _fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override, both_out):
+def _fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override, both_out, tie=False):
     """Plain sentence built from the decisions, used when the LLM is unavailable or keeps contradicting them."""
     fa = lang == "fa"
     w, o = f"{{player_{winner['id']}}}", f"{{player_{other['id']}}}"
@@ -1369,6 +1392,21 @@ def _fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override
     words = ASPECT_WORDS["fa" if fa else "en"]
     mine = [words[e["aspect"]] for e in facts["edges"] if e["ahead"] == "winner"][:2]
     theirs = facts["keeps_it_close"]
+    if tie:
+        # Level scores: nobody is "the better pick"; "winner" is only the reference side of the edges.
+        if fa:
+            text = f"{w} و {o} در مجموع امتیاز یکسانی دارن، پس انتخاب برتری وجود نداره."
+            if mine:
+                text += f" {w} در {' و '.join(mine)} جلوتره."
+            if theirs:
+                text += f" {o} در {words[theirs['aspect']]} جلوتره."
+            return text
+        text = f"{w} and {o} score the same overall, so there is no clear pick."
+        if mine:
+            text += f" {w} is ahead on {' and '.join(mine)}."
+        if theirs:
+            text += f" {o} is ahead on {words[theirs['aspect']]}."
+        return text
     if fa:
         text = f"{w} انتخاب بهتریه" + (f"، چون در {' و '.join(mine)} جلوتره." if mine else ".")
         if theirs:
@@ -1386,7 +1424,7 @@ def _fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override
 
 def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, gameweek,
                                 lang: str = "en", close_call: bool = False, horizon: int = 1,
-                                ruled_out_override: bool = False) -> str:
+                                ruled_out_override: bool = False, tie: bool = False) -> str:
     first, second = sorted([entry_a, entry_b], key=lambda e: e["id"])
     winner, other = (entry_a, entry_b) if entry_a["id"] == winner_id else (entry_b, entry_a)
     other_id = other["id"]
@@ -1404,11 +1442,15 @@ def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, ga
             for x in (e["score"], e["price"], e["availability"]["multiplier"], e["availability"]["status"],
                       "/".join(n["type"] + n["level"] for n in e["notes"]))
         ).encode("utf-8")
-        + f"|{int(close_call)}|{horizon}|{int(ruled_out_override)}|{int(both_out)}|{int(both_weak)}|{winner_id}".encode("utf-8")
+        + f"|{int(close_call)}|{horizon}|{int(ruled_out_override)}|{int(both_out)}|{int(both_weak)}|{int(tie)}|{winner_id}".encode("utf-8")
         + json.dumps(facts["truth"], sort_keys=True).encode("utf-8")
     ).hexdigest()[:12]
-    cache_key = f"compare:verdict:v10:{first['id']}:{second['id']}:{gameweek.id}:{horizon}:{lang}:{fingerprint}"
-    cached = redis_client.get(cache_key)
+    cache_key = f"compare:verdict:v11:{first['id']}:{second['id']}:{gameweek.id}:{horizon}:{lang}:{fingerprint}"
+    try:
+        cached = redis_client.get(cache_key)
+    except Exception:
+        logger.warning("Verdict cache read failed", exc_info=True)
+        cached = None
     if cached:
         return cached.decode("utf-8")
 
@@ -1437,6 +1479,12 @@ def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, ga
     elif both_out:
         lead = ("Both players are ruled out for the next gameweek. Recommend neither and say so plainly; "
                 "do not call either of them the better pick.")
+    elif tie:
+        lead = ("The two players have the SAME overall score, so there is no better pick. Do not name a winner "
+                "and do not say either of them scores higher or is the pick. Say plainly that they are level "
+                "overall, then give the one or two aspects where each is ahead as comparisons between them. "
+                "The labels \"winner\" and \"other\" in the data below only name the two sides of each edge; "
+                "they do not mean either player is better overall.")
     elif close_call:
         lead = (f"Player with id {winner_id} scores slightly higher overall. Say plainly that it is a narrow "
                 "call. If \"what_keeps_it_close\" is not null, mention it as the reason it is close; otherwise "
@@ -1494,6 +1542,10 @@ Finally fill "claims": one entry for every aspect your verdict says someone is a
     checked = not (ruled_out_override or both_out)
     verdict = ""
     for _ in range(VERDICT_ATTEMPTS):
+        # Every attempt is one LLM call: stop (and use the template verdict) when the global budget is used
+        # up or the LLM failed a moment ago.
+        if not llm_allowed():
+            break
         try:
             response = client.chat.completions.create(
                 model="openai/gpt-oss-120b",
@@ -1505,15 +1557,21 @@ Finally fill "claims": one entry for every aspect your verdict says someone is a
             if raw.startswith("```"):
                 raw = raw.replace("```json", "", 1).replace("```", "").strip()
             parsed = json.loads(raw)
-        except Exception:
+        except Exception as exc:
             logger.warning("Verdict generation failed", exc_info=True)
+            if is_llm_outage(exc):
+                llm_record_failure()
+                break      # the service is struggling: a second attempt right away would only wait again
             continue
         text = (parsed.get("verdict") or "").strip()
         if text and (not checked or _verdict_consistent(text, parsed.get("claims") or [], facts, has_notes)):
             verdict = finish(text)
-            redis_client.set(cache_key, verdict, ex=VERDICT_TTL)
+            try:
+                redis_client.set(cache_key, verdict, ex=VERDICT_TTL)
+            except Exception:
+                logger.warning("Verdict cache write failed", exc_info=True)
             return verdict
         logger.warning("Verdict rejected by the consistency check: %r", text[:200])
 
     # Not cached: a transient failure should not hide a good LLM verdict for hours.
-    return finish(_fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override, both_out))
+    return finish(_fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override, both_out, tie))

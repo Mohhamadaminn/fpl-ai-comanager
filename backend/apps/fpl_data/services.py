@@ -460,7 +460,16 @@ def format_squad_performance_message(fpl_team_id: int, gameweek: Gameweek, lang:
 
 
 
-redis_client = redis.Redis.from_url(settings.CELERY_BROKER_URL)
+# Timeouts: a Redis that stops answering must slow a request down by seconds, not hang a web thread forever
+# (gunicorn's own `timeout` does not interrupt a busy gthread worker). The pool is capped so a burst of
+# threads cannot open an unbounded number of connections.
+redis_client = redis.Redis.from_url(
+    settings.CELERY_BROKER_URL,
+    socket_connect_timeout=2,
+    socket_timeout=3,
+    health_check_interval=30,
+    max_connections=64,
+)
 
 RATE_LIMIT_PER_USER_SECONDS = 30       # one /performance call per user per 30s
 RATE_LIMIT_GLOBAL_MAX_PER_MINUTE = 20  # protect overall Groq quota

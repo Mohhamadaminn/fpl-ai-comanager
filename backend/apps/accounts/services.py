@@ -1,6 +1,7 @@
 import requests
 from django.db import IntegrityError, transaction
 from django.contrib.auth import get_user_model
+from apps.fpl_data.fpl_http import FPL_WEB_TIMEOUT, fpl_session
 from apps.fpl_data.models import Player
 from apps.accounts.models import FPLManagerProfile
 
@@ -22,7 +23,10 @@ def get_current_squad(fpl_team_id: int, gameweek_fpl_id: int):
 
 
 def get_manager_gameweek_state(fpl_team_id: int, gameweek_fpl_id: int):
-    response = requests.get(f"{FPL_BASE_URL}/entry/{fpl_team_id}/event/{gameweek_fpl_id}/picks/", timeout=10)
+    # Pooled connection + (connect, read) timeouts: the website calls this on every squad check.
+    response = fpl_session().get(
+        f"{FPL_BASE_URL}/entry/{fpl_team_id}/event/{gameweek_fpl_id}/picks/", timeout=FPL_WEB_TIMEOUT
+    )
     response.raise_for_status()
     data = response.json()
 

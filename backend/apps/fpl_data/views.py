@@ -9,8 +9,11 @@ from .serializers import (
 from .squad_insights import get_squad_insights
 from .expected_points import get_squad_expected_points
 from .compare_engine import compare_players
-from .throttles import LLMBurstThrottle, LLMDailyThrottle
+from .throttles import LLMBurstThrottle, LLMDailyThrottle, PublicReadThrottle
 
+POSITIONS = {"GKP", "DEF", "MID", "FWD"}
+MAX_SEARCH_LENGTH = 50
+MAX_PAGE = 100          # 2,500 players at 25 per page: far more than exist
 
 SORT_FIELDS = {
     "total_points": "-total_points",
@@ -23,12 +26,22 @@ SORT_FIELDS = {
 
 
 class PlayerListView(APIView):
+    throttle_classes = [PublicReadThrottle]
+
     def get(self, request):
-        search = request.query_params.get("search", "").strip()
+        search = request.query_params.get("search", "").strip()[:MAX_SEARCH_LENGTH]
         position = request.query_params.get("position", "").strip().upper()
         team_id = request.query_params.get("team", "").strip()
         sort = request.query_params.get("sort", "total_points").strip()
-        page = max(int(request.query_params.get("page", 1)), 1)
+        # Bad input is a 400, not a server error (int("abc") and team_id="abc" used to raise 500s).
+        if position and position not in POSITIONS:
+            return Response({"error": "Invalid position."}, status=status.HTTP_400_BAD_REQUEST)
+        if team_id and not (team_id.isascii() and team_id.isdigit() and len(team_id) <= 9):
+            return Response({"error": "Invalid team."}, status=status.HTTP_400_BAD_REQUEST)
+        raw_page = request.query_params.get("page", "1").strip()
+        if not (raw_page.isascii() and raw_page.isdigit() and len(raw_page) <= 4):
+            return Response({"error": "Invalid page."}, status=status.HTTP_400_BAD_REQUEST)
+        page = min(max(int(raw_page), 1), MAX_PAGE)
         page_size = 25
 
         qs = Player.objects.select_related("team")
@@ -56,6 +69,8 @@ class PlayerListView(APIView):
 
 
 class TeamListView(APIView):
+    throttle_classes = [PublicReadThrottle]
+
     def get(self, request):
         teams = Team.objects.all().order_by("name")
         return Response(TeamListSerializer(teams, many=True).data)

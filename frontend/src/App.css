@@ -1502,10 +1502,20 @@
   font-size: 13px;
   line-height: 150%;
 }
-.replacement-modal-list {
+/* Header and note keep their size; only the list scrolls inside the dialog. */
+.replacement-modal .picker-header,
+.replacement-modal .replacement-modal-note {
+  flex-shrink: 0;
+}
+/* `.picker-modal` prefix: this must beat `.squad-replacement-list` (declared later), whose margin and
+   entrance animation would otherwise win. */
+.picker-modal .replacement-modal-list {
   margin: 0;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   animation: none;
 }
 

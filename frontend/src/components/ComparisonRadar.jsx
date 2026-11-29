@@ -8,13 +8,28 @@ const COLOR_A = "var(--accent)";
 const COLOR_B = "var(--side-b)";
 
 // Below this chart width the axis labels are wrapped onto two lines and the radar is drawn
-// smaller, so labels such as "Fixture Difficulty" are not cut off at the screen edge.
-const NARROW_CHART_PX = 440;
+// smaller, so long labels such as "Defensive Actions" are not cut off at the edge of the chart.
+// (An unwrapped "Defensive Actions" needs roughly 150px on the left of the radar plus its radius.)
+const NARROW_CHART_PX = 640;
 
-function WrappedTick({ x, y, textAnchor, payload }) {
-  const words = String(payload.value).split(" ");
+// One axis label. On a narrow chart it is wrapped onto several lines. Hovering (or tapping, on touch
+// screens) a label makes it the "active" one, so the chart can show what that field means.
+function AxisTick({ x, y, textAnchor, payload, narrow, active, onActive }) {
+  const label = String(payload.value);
+  const words = narrow ? label.split(" ") : [label];
+  const isActive = active === label;
   return (
-    <text x={x} y={y} textAnchor={textAnchor} fill="var(--text)" fontSize={12}>
+    <text
+      x={x}
+      y={y}
+      textAnchor={textAnchor}
+      fill={isActive ? "var(--accent)" : "var(--text)"}
+      fontSize={narrow ? 12 : 13}
+      style={{ cursor: "help" }}
+      onMouseEnter={() => onActive(label)}
+      onMouseLeave={() => onActive(null)}
+      onClick={() => onActive(isActive ? null : label)}
+    >
       {words.map((word, i) => (
         <tspan key={i} x={x} dy={i === 0 ? `${0.35 - (words.length - 1) * 0.55}em` : "1.1em"}>
           {word}
@@ -50,6 +65,7 @@ function RadarLegend({ nameA, nameB }) {
 
 function ComparisonRadar({ playerA, playerB }) {
   const [narrow, setNarrow] = useState(false);
+  const [active, setActive] = useState(null); // label of the axis the user is pointing at
   const keys = Object.keys(playerA.breakdown);
 
   // Series use fixed keys instead of player names: names can collide (two players
@@ -64,6 +80,10 @@ function ComparisonRadar({ playerA, playerB }) {
     a: playerA.breakdown[key].score ?? 0,
     b: playerB.breakdown[key].score ?? 0,
   }));
+  // label -> short plain-English meaning (comes from the API as breakdown[key].description)
+  const descriptions = Object.fromEntries(
+    keys.map((key) => [playerA.breakdown[key].label || key, playerA.breakdown[key].description]),
+  );
 
   return (
     <>
@@ -72,11 +92,13 @@ function ComparisonRadar({ playerA, playerB }) {
         height={340}
         onResize={(width) => setNarrow(width < NARROW_CHART_PX)}
       >
-        <RadarChart data={data} outerRadius={narrow ? "72%" : "80%"}>
+        <RadarChart data={data} outerRadius={narrow ? "72%" : "76%"}>
           <PolarGrid stroke="var(--border)" />
           <PolarAngleAxis
             dataKey="metric"
-            tick={narrow ? WrappedTick : { fill: "var(--text)", fontSize: 13 }}
+            tick={(props) => (
+              <AxisTick {...props} narrow={narrow} active={active} onActive={setActive} />
+            )}
           />
           <PolarRadiusAxis angle={30} domain={[0, 100]} tick={false} axisLine={false} />
           <Radar
@@ -97,6 +119,15 @@ function ComparisonRadar({ playerA, playerB }) {
         </RadarChart>
       </ResponsiveContainer>
       <RadarLegend nameA={nameA} nameB={nameB} />
+      <p className="radar-caption">
+        {active && descriptions[active] ? (
+          <>
+            <strong>{active}:</strong> {descriptions[active]}
+          </>
+        ) : (
+          "Hover over (or tap) a label on the chart to see what it means."
+        )}
+      </p>
     </>
   );
 }

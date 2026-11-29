@@ -31,6 +31,14 @@ function fixturesLine(fixtures) {
     .join(" · ");
 }
 
+
+function cardStatus(entry) {
+  if (entry.recommended === false) return { label: "Not recommended", kind: "out" };
+  const chance = entry.availability?.multiplier;
+  if (chance != null && chance < 1) return { label: "Doubtful", kind: "doubtful" };
+  return null;
+}
+
 // Plain-English notes from the API: availability, long absences, just back from injury.
 function PlayerNotes({ notes }) {
   if (!notes || notes.length === 0) return null;
@@ -160,6 +168,9 @@ function ComparePlayers() {
               // level nobody is (the API then sends no winner_id).
               const isWinner =
                 !result.tie && entry.id === result.winner_id && entry.recommended !== false;
+              const status = cardStatus(entry);
+              const ruledOut = entry.recommended === false;
+              const reserveStatusRow = Boolean(cardStatus(entryA) || cardStatus(entryB));
               return (
                 <div
                   key={entry.id}
@@ -179,14 +190,18 @@ function ComparePlayers() {
                   <p className="compare-card-meta">
                     {entry.team} · {entry.position} · £{entry.price}m
                   </p>
-                  {entry.recommended === false && (
-                    <span className="player-status-badge player-status-badge--out">
-                      Not recommended
-                    </span>
+                  {reserveStatusRow && (
+                    <div className="compare-card-status">
+                      {status && (
+                        <span className={`player-status-badge player-status-badge--${status.kind}`}>
+                          {status.label}
+                        </span>
+                      )}
+                    </div>
                   )}
-                  <div className="compare-score">
+                  <div className={`compare-score ${ruledOut ? "compare-score--out" : ""}`}>
                     <span className="compare-score-value">{Math.round(entry.score)}</span>
-                    <span className="compare-score-label">score</span>
+                    <span className="compare-score-label">{ruledOut ? "score if fit" : "score"}</span>
                   </div>
                   <p className="compare-card-fixtures">{fixturesLine(entry.fixtures)}</p>
                   <PlayerNotes notes={entry.notes} />
@@ -264,7 +279,7 @@ function ComparePlayers() {
                     <span className={`compare-stat-value left ${better === "a" ? "compare-better-a" : ""}`}>
                       {a.display ?? a.value ?? "-"}
                     </span>
-                    <span className="compare-stat-label">
+                    <span className="compare-stat-label" title={a.description || undefined}>
                       {a.label || key}
                     </span>
                     <span className={`compare-stat-value right ${better === "b" ? "compare-better-b" : ""}`}>
@@ -289,6 +304,20 @@ function ComparePlayers() {
             <p className="compare-stat-hint">
               The highlighted number is the better one. For fixtures (FDR) and goals conceded, lower is better.
             </p>
+            {/* Short definition of every field, also readable on touch screens where hover does not exist. */}
+            <details className="compare-glossary">
+              <summary>What do these fields mean?</summary>
+              <dl>
+                {Object.keys(entryA.breakdown)
+                  .filter((key) => entryA.breakdown[key].description)
+                  .map((key) => (
+                    <div key={key}>
+                      <dt>{entryA.breakdown[key].label || key}</dt>
+                      <dd>{entryA.breakdown[key].description}</dd>
+                    </div>
+                  ))}
+              </dl>
+            </details>
           </div>
 
           {result.verdict && (

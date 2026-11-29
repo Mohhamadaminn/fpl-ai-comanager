@@ -53,8 +53,15 @@ UPCOMING_FIXTURE_WEIGHTS = (0.5, 0.25, 0.25)
 TEAM_FORM_WINDOW = 5          # a team's last N PLAYED gameweeks count as its recent form (blanks are skipped)
 TEAM_FORM_PRIOR = 3           # matches of league-average output added as a prior
 TEAM_FORM_SHARE = 0.7         # weight of team strength/form vs official FDR in fixture ease
-TEAM_SEASON_SHARE = 0.5       # season-long vs recent-window share inside a team's rating
+# Season-long vs recent-window share inside a team's rating. The season already contains the recent
+# window, so 0.5 gave the last 5 matches ~70% of the real weight; 0.7 brings that down to ~60%, so a big
+# gap in season points is no longer cancelled by a short good run.
+TEAM_SEASON_SHARE = 0.7
 TEAM_XG_SHARE = 0.3           # share of xG / xGC inside a team's rating; the rest is real results (points)
+# xG / xGC may only move a team's Team Strength this many rating points away from what its real results
+# say. When two teams are far apart in results, xG cannot flip them; when they are close (their gap is
+# smaller than this shift), xG can still decide which one is ahead.
+TEAM_XG_MAX_SHIFT = 6.0
 RECENT_WINDOW = 5            # finalized gameweeks used for playing time (minutes per gameweek, absences)
 RECENT_APPEARANCES = 5       # a player's "recent" stats = his last N games actually played, however long ago
 LOW_MINUTES_PER_APPEARANCE = 45   # below this he is mostly a substitute: shown to the user as a note
@@ -178,8 +185,21 @@ METRICS = {
 }
 # Plain-English status names for the notes shown next to a player.
 STATUS_LABELS = {"i": "injured", "s": "suspended", "u": "unavailable", "n": "not in the squad", "d": "doubtful"}
-EXTRA_LABELS = {"form": "Form", "fixtures_fdr": "Fixture Difficulty", "team_strength": "Team Strength",
+EXTRA_LABELS = {"form": "Form", "fixtures_fdr": "Fixture Ease", "team_strength": "Team Strength",
                 "minutes_per_game": "Minutes (per Appearance)"}
+# One short, plain-English line per field, shown to the user next to the chart / table.
+FIELD_DESCRIPTIONS = {
+    "form": "His overall form this season and his form over the last 5 games.",
+    "xgi_recent": "The goals and assists his chances suggest he should get, per 90 minutes, over his last 5 games.",
+    "xgi_season": "The goals and assists his chances suggest he should get, per 90 minutes, over the whole season.",
+    "xgc_season": "Expected goals conceded per 90 minutes while he is on the pitch. Lower is better.",
+    "cs_season": "Clean sheets per 90 minutes this season.",
+    "bps_recent": "Bonus Points System score per 90 minutes over his last 5 games.",
+    "dc_recent": "Tackles, blocks, clearances and similar actions per game, which can earn extra FPL points.",
+    "team_strength": "How well his team is doing, mostly from real results this season and in the last 5 matches.",
+    "fixtures_fdr": "How easy his upcoming fixtures look. A higher value on the chart means an easier run.",
+    "minutes_per_game": "Average minutes in the games he plays.",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -568,7 +588,7 @@ def _build_population(position, gameweek, window_ids):
 
 
 def _get_population(position, gameweek, window_ids):
-    key = f"compare:pop:v13:{position}:{gameweek.fpl_id}:{window_ids[0]}"
+    key = f"compare:pop:v14:{position}:{gameweek.fpl_id}:{window_ids[0]}"
     try:
         cached = redis_client.get(key)
         if cached:
@@ -744,14 +764,19 @@ def _side_ease(own, opp, is_home, fdr, mode, ratings, own_share=0.0):
 
 def _team_strength(ratings, position):
     """How good the player's own team is for his job (0-100): real results (season + recent form)
-    mostly, with a smaller share of attack (xG) or defence (xGC)."""
+    mostly, with a smaller share of attack (xG) or defence (xGC).
+    The xG part is a bounded correction on top of the results rating (at most TEAM_XG_MAX_SHIFT points
+    either way), so a team that is clearly ahead in results is never rated below one that is clearly
+    behind just because of better xG."""
     out = {}
     for team_id, r in ratings.items():
         if position in ("GKP", "DEF"):
             xg_part = 100 - r["leaky"]
         else:
             xg_part = r["att"]
-        out[team_id] = round(TEAM_XG_SHARE * xg_part + (1 - TEAM_XG_SHARE) * r["res"], 1)
+        shift = TEAM_XG_SHARE * (xg_part - r["res"])
+        shift = max(-TEAM_XG_MAX_SHIFT, min(TEAM_XG_MAX_SHIFT, shift))
+        out[team_id] = round(max(0.0, min(100.0, r["res"] + shift)), 1)
     return out
 
 
@@ -1003,6 +1028,7 @@ def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minut
             "value": round(value, 2) if value is not None else None,
             "score": pct,
             "weight": weight,
+            "description": FIELD_DESCRIPTIONS.get(key, ""),
         }
         base += pct * weight
 
@@ -1038,6 +1064,7 @@ def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minut
             "label": METRICS["dc_recent"]["label"],
             "value": round(dc["avg"], 1),
             "score": dc["pct"],
+            "description": FIELD_DESCRIPTIONS["dc_recent"],
             "weight": 0,  # a bonus only for players with a real DC threat
             "active": dc["active"],
             "bonus": dc["bonus"],                                             # (debug / display)
@@ -1090,6 +1117,7 @@ def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minut
         "label": "Minutes",
         "value": round(minutes_per_appearance, 1),
         "score": round(playing_factor * 100, 1),
+        "description": FIELD_DESCRIPTIONS["minutes_per_game"],
         "weight": 0,  # multiplier, see below
         "last_game": latest_minutes,
     }

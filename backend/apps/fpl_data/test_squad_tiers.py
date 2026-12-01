@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest import mock
 
 from django.test import SimpleTestCase
 
@@ -151,3 +152,141 @@ class MildWordingTests(SimpleTestCase):
     def test_strong_wording_is_unchanged(self):
         text = si._template_reason("another_chance", "underperforming", ev("Att", position="MID"), 5)
         self.assertIn("likely to follow", text)
+
+
+def pool_entry(pid, price, score, team_id=None, reliable=True, mpa=80.0, playing_factor=1.0, transfers_in=0):
+    return {
+        "id": pid, "name": f"C{pid}", "team": "TST", "team_id": team_id or 100 + pid, "position": "MID",
+        "price": price, "score": score, "code": None, "photo_url": None, "fixtures": [],
+        "recent_points": 20, "games": 5, "reliable": reliable, "mpa": mpa, "playing_factor": playing_factor,
+        "ownership": 10.0, "transfers_in": transfers_in,
+    }
+
+
+def outgoing(price=6.0, pid=1, team_id=1):
+    return SimpleNamespace(id=pid, team_id=team_id, price=price, position="MID")
+
+
+def names(options):
+    return [o["name"] for o in options]
+
+
+class ReplacementPickTests(SimpleTestCase):
+    def pick(self, pool, out=None, out_score=55.0, squad=None, bank=0.0, kind="slump"):
+        out = out or outgoing()
+        return si._pick_replacements(out, out_score, squad or [out], pool, bank, kind=kind)
+
+    def test_an_injured_player_is_replaced_by_any_decent_fit_player_whatever_his_old_score(self):
+        # he scored 70 before getting hurt, but he produces nothing now: a 50 is an upgrade
+        options = self.pick([pool_entry(2, 5.0, 50.0)], out_score=70.0, kind="unavailable")
+        self.assertEqual(names(options), ["C2"])
+        self.assertEqual(options[0]["tier"], "Top pick")
+
+    def test_a_slumping_player_still_needs_a_clear_upgrade_for_a_top_pick(self):
+        options = self.pick([pool_entry(2, 5.0, 58.0), pool_entry(3, 5.5, 66.0)], out_score=55.0)
+        self.assertEqual(names(options), ["C3"])            # only the 66 clears 55 + 10
+        self.assertEqual(options[0]["tier"], "Top pick")
+
+    def test_without_a_clear_upgrade_a_solid_option_is_offered_instead_of_nothing(self):
+        options = self.pick([pool_entry(2, 5.0, 58.0)], out_score=55.0)
+        self.assertEqual(names(options), ["C2"])
+        self.assertEqual(options[0]["tier"], "Solid option")
+
+    def test_an_unreliable_player_is_a_backup_not_dropped(self):
+        options = self.pick([pool_entry(2, 5.0, 60.0, reliable=False, mpa=50.0, playing_factor=0.7)])
+        self.assertEqual((names(options), options[0]["tier"]), (["C2"], "Backup option"))
+
+    def test_the_last_resort_still_returns_a_fit_player(self):
+        options = self.pick([pool_entry(2, 5.0, 30.0, reliable=False, mpa=20.0, playing_factor=0.3)])
+        self.assertEqual((names(options), options[0]["tier"]), (["C2"], "Backup option"))
+
+    def test_a_cheaper_player_is_always_considered_and_shown(self):
+        out = outgoing(price=6.0)
+        pool = [pool_entry(2, 6.5, 80.0), pool_entry(3, 6.8, 79.0), pool_entry(4, 7.0, 78.0),
+                pool_entry(5, 5.0, 62.0)]
+        options = self.pick(pool, out=out, bank=1.0)
+        self.assertIn("C5", names(options))
+        self.assertEqual(len(options), 3)
+
+    def test_only_pricier_players_pay_a_price_penalty(self):
+        out = outgoing(price=6.0)
+        pool = [pool_entry(2, 7.0, 60.0), pool_entry(3, 5.5, 59.0)]     # 60 - 1.5 = 58.5 < 59
+        self.assertEqual(names(self.pick(pool, out=out, bank=1.0)), ["C3", "C2"])
+        cheap_first = [pool_entry(2, 5.0, 60.0), pool_entry(3, 6.0, 60.5)]   # no penalty at the same price
+        self.assertEqual(names(self.pick(cheap_first, out=out)), ["C3", "C2"])
+
+    def test_the_price_ceiling_is_the_outgoing_price_plus_the_bank(self):
+        pool = [pool_entry(2, 7.0, 70.0), pool_entry(3, 6.0, 60.0)]
+        self.assertEqual(names(self.pick(pool, bank=0.5)), ["C3"])
+        self.assertEqual(names(self.pick(pool, bank=1.0)), ["C2", "C3"])
+
+    def test_owned_players_and_a_fourth_club_player_are_excluded(self):
+        out = outgoing(team_id=1)
+        squad = [out] + [SimpleNamespace(id=10 + i, team_id=7, price=5.0, position="MID") for i in range(3)]
+        pool = [pool_entry(2, 5.0, 70.0, team_id=7), pool_entry(10, 5.0, 70.0), pool_entry(3, 5.0, 60.0, team_id=8)]
+        self.assertEqual(names(self.pick(pool, out=out, squad=squad)), ["C3"])
+
+    def test_the_outgoing_players_club_slot_is_freed(self):
+        out = outgoing(team_id=7)
+        squad = [out] + [SimpleNamespace(id=10 + i, team_id=7, price=5.0, position="MID") for i in range(2)]
+        self.assertEqual(names(self.pick([pool_entry(2, 5.0, 60.0, team_id=7)], out=out, squad=squad)), ["C2"])
+
+    def test_nothing_is_offered_only_when_nobody_is_eligible(self):
+        self.assertEqual(self.pick([]), [])
+        self.assertEqual(self.pick([pool_entry(2, 9.0, 70.0)]), [])      # over budget
+
+    def test_options_carry_the_price_difference_and_the_tier(self):
+        option = self.pick([pool_entry(2, 5.5, 60.0)], out=outgoing(price=6.0))[0]
+        self.assertEqual(option["price_diff"], -0.5)
+        self.assertEqual(option["ownership"], 10.0)
+
+    def test_transfers_in_break_ties_and_mark_the_popular_pick(self):
+        pool = [pool_entry(i, 5.0, 60.0, transfers_in=n) for i, n in
+                enumerate([0, 100, 200, 300, 400, 500, 600, 700, 800, 90000], start=2)]
+        options = self.pick(pool)
+        self.assertEqual(names(options)[0], "C11")
+        self.assertTrue(options[0]["popular"])
+        self.assertFalse(any(o["popular"] for o in options[1:]))
+
+    def test_popularity_changes_nothing_while_transfers_in_are_not_synced(self):
+        options = self.pick([pool_entry(2, 5.0, 60.0), pool_entry(3, 5.0, 61.0)])
+        self.assertEqual(names(options), ["C3", "C2"])
+        self.assertFalse(any(o["popular"] for o in options))
+
+
+class MoveOnNeedsAReplacementTests(SimpleTestCase):
+    """get_squad_insights never shows "Time to move on" without a replacement to point at."""
+
+    def insights(self, options):
+        out = ev("Out", availability=0.0)
+        out["price_pct"] = 50.0
+        out["player"].code = None
+        out["player"].total_points = 30
+        redis = mock.MagicMock()
+        redis.get.return_value = None
+        patches = [
+            mock.patch.object(si, "redis_client", redis),
+            mock.patch.object(si, "_target_and_window",
+                              return_value=(SimpleNamespace(fpl_id=10, name="GW10"), [7, 8, 9])),
+            mock.patch.object(si, "_load_squad", return_value=({1: 1}, "GW9", 0, 0.5)),
+            mock.patch.object(si, "_load_players", return_value=([out["player"]], [out["player"]])),
+            mock.patch.object(si, "_collect_evals", return_value=([out], {})),
+            mock.patch.object(si, "_classify", return_value=(None, (out, "unavailable", "strong"))),
+            mock.patch.object(si, "_suggest_replacements", return_value=options),
+            mock.patch.object(si, "_template_reason", return_value="reason"),
+            mock.patch.object(si, "_rewrite_reason", side_effect=lambda text, lang: text),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return si.get_squad_insights("123")["insights"]
+
+    def test_no_replacement_means_no_move_on_card(self):
+        with self.assertLogs(si.logger, level="WARNING"):
+            self.assertEqual(self.insights([]), [])
+
+    def test_a_replacement_keeps_the_card_and_travels_with_it(self):
+        option = {"id": 2, "name": "Rudoni", "price": 5.0, "tier": "Top pick"}
+        (card,) = self.insights([option])
+        self.assertEqual((card["type"], card["replacement"], card["replacement_options"]),
+                         ("move_on", option, [option]))

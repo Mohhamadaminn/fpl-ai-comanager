@@ -33,6 +33,7 @@ import logging
 import math
 import threading
 import time
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
 from django.db.models import Count, Max, Sum
@@ -710,6 +711,42 @@ def player_verdict(entry, engine_score=None, flag=None, form=None):
 # ---------------------------------------------------------------------------
 # Squad Check entry point
 # ---------------------------------------------------------------------------
+# Ownership tag on the player card. selected_by_percent is the share of all FPL managers who own him.
+# PLACEHOLDER cut-offs: check them against the real spread before relying on them (see ownership_spread()).
+DIFFERENTIAL_MAX_OWNERSHIP = 5.0    # below this: "Differential"
+TEMPLATE_MIN_OWNERSHIP = 20.0       # at or above this: "Template player"; in between: "Medium ownership"
+
+
+def ownership_tag(ownership):
+    """"differential", "medium" or "template" from a player's ownership percentage (always one of the three)."""
+    ownership = float(ownership or 0)
+    if ownership < DIFFERENTIAL_MAX_OWNERSHIP:
+        return "differential"
+    if ownership >= TEMPLATE_MIN_OWNERSHIP:
+        return "template"
+    return "medium"
+
+
+def ownership_spread():
+    """Shell helper for choosing the cut-offs: ownership percentiles of the players who matter (they have
+    played and are not ruled out), overall and per position, plus how many land in each tag today."""
+    values = defaultdict(list)
+    rows = (
+        Player.objects.annotate(season_minutes=Sum("gameweek_stats__minutes"))
+        .filter(season_minutes__gte=180).exclude(status__in=("u", "n"))
+        .values_list("position", "selected_by_percent")
+    )
+    for position, ownership in rows:
+        values[position].append(float(ownership))
+        values["ALL"].append(float(ownership))
+    for position, owned in sorted(values.items()):
+        owned.sort()
+        pct = lambda q: owned[min(len(owned) - 1, int(q * len(owned)))]
+        tags = Counter(ownership_tag(o) for o in owned)
+        print(f"{position:>3} n={len(owned):<4} p25={pct(.25):>5.1f} p50={pct(.5):>5.1f} p75={pct(.75):>5.1f} "
+              f"p90={pct(.9):>5.1f} max={owned[-1]:>5.1f} | " + " ".join(f"{k}={v}" for k, v in sorted(tags.items())))
+
+
 def _player_entry(player, result, slot, prime=0.0, recent_points=None):
     return {
         "id": player.id,
@@ -731,6 +768,8 @@ def _player_entry(player, result, slot, prime=0.0, recent_points=None):
         "prime": round(prime, 2),
         # "Premium" in the FPL sense: an expensive attacker who is also heavily owned (not just popular)
         "premium": prime >= PRIME_LABEL_AT and float(player.price) >= PREMIUM_MIN_PRICE,
+        "ownership": float(player.selected_by_percent),
+        "ownership_tag": ownership_tag(player.selected_by_percent),
         "faces_top_team": False,
         "is_captain": False,
         "is_vice_captain": False,
@@ -1000,7 +1039,7 @@ def get_squad_expected_points(team_input):
         raise ValueError("Could not match that squad to the player data yet.")
 
     bundle = get_bundle(target.fpl_id)
-    result_key = f"squad:xp:v1:{team_id}:{squad_fingerprint(slots)}:{':'.join(map(str, bundle.version))}"
+    result_key = f"squad:xp:v2:{team_id}:{squad_fingerprint(slots)}:{':'.join(map(str, bundle.version))}"
     try:
         cached = squad_insights.redis_client.get(result_key)
         if cached:

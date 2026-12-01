@@ -62,7 +62,15 @@ function budgetExplanation(playerName, playerPrice, budget, bank) {
   if (bank == null) {
     return `Up to ${formatMoney(budget)}: ${playerName}'s price. Your bank balance wasn't available, so nothing extra is added.`;
   }
-  return `Up to ${formatMoney(budget)}: ${playerName}'s price (${formatMoney(playerPrice)}) plus ${formatMoney(bank)} in your bank. Pricier players aren't included.`;
+  return `Up to ${formatMoney(budget)}: ${playerName}'s price (${formatMoney(playerPrice)}) plus ${formatMoney(bank)} in your bank. Cheaper players are always included; pricier ones need a clearer edge to rank high.`;
+}
+
+// "£0.7m cheaper" / "£0.3m more" / "Same price", from the price difference to the player being replaced.
+function priceDiffText(diff) {
+  if (diff == null) return null;
+  const amount = Math.abs(diff);
+  if (amount < 0.05) return "Same price";
+  return diff < 0 ? `${formatMoney(amount)} cheaper` : `${formatMoney(amount)} more`;
 }
 
 function ReplacementModal({ player, options, budget, bank, onClose }) {
@@ -127,6 +135,18 @@ function ReplacementModal({ player, options, budget, bank, onClose }) {
                   {option.team} · {option.position} · £{option.price}m
                 </span>
                 <div className="squad-chips">
+                  {option.tier && (
+                    <span className={`squad-chip squad-chip--tier${option.tier === "Top pick" ? " squad-chip--top" : ""}`}>
+                      {option.tier}
+                    </span>
+                  )}
+                  {option.popular && <span className="squad-chip squad-chip--popular">Popular pick</span>}
+                  {priceDiffText(option.price_diff) && (
+                    <span className="squad-chip">{priceDiffText(option.price_diff)}</span>
+                  )}
+                  {option.ownership != null && (
+                    <span className="squad-chip">{Number(option.ownership).toFixed(1)}% owned</span>
+                  )}
                   <span className="squad-chip">
                     {option.recent_points} pts in {option.games} games
                   </span>
@@ -153,7 +173,7 @@ function ReplacementOptions({ insight, options }) {
     return (
       <div className="squad-replacement">
         <p className="squad-replacement-range">
-          No clearly better replacement up to {formatMoney(budget)}.
+          No fit replacement found up to {formatMoney(budget)}.
         </p>
       </div>
     );
@@ -170,7 +190,7 @@ function ReplacementOptions({ insight, options }) {
         Show Replacements
       </button>
       <span className="squad-replacement-range">
-        {budget != null ? `Same price range · up to ${formatMoney(budget)}` : "Same price range"}
+        {budget != null ? `Up to ${formatMoney(budget)} · cheaper options included` : "Cheaper options included"}
       </span>
 
       {open && (

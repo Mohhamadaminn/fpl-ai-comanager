@@ -98,10 +98,12 @@ WEAK_CHANCE_MIN_MPG = 40
 WEAK_CHANCE_MIN_AVAILABILITY = 0.5
 
 
-# Same-price replacement suggestion (engine score of the candidates, same position)
-REPLACEMENT_EXTRA_BUDGET = 0.0   # on top of the outgoing player's price (bank is not known)
-REPLACEMENT_MIN_UPGRADE = 10     # candidate must beat the outgoing player by this many engine points
-REPLACEMENT_MIN_SCORE = 45      # ...and be at least this good in absolute terms
+# Replacement suggestion (engine score of the candidates, same position).
+# Price: the ceiling is the outgoing player's price plus the bank. Cheaper players are always eligible
+# and never penalised; pricier ones (still within the ceiling) lose REPLACEMENT_PRICE_PENALTY points per £1m.
+REPLACEMENT_EXTRA_BUDGET = 0.0   # on top of the outgoing player's price plus the bank
+REPLACEMENT_MIN_UPGRADE = 10     # "top pick": beats the outgoing player by this many engine points...
+REPLACEMENT_MIN_SCORE = 45      # ...and is at least this good in absolute terms
 REPLACEMENT_MIN_GAMES = 3
 REPLACEMENT_MIN_MPA = 60         # minutes per appearance
 REPLACEMENT_MIN_PLAYING_FACTOR = 0.85
@@ -110,6 +112,16 @@ REPLACEMENT_MIN_FULL_GAMES = 3   # games of 60+ minutes needed in the window (ca
 REPLACEMENT_FULL_GAME_MINUTES = 60
 REPLACEMENT_MAX_OPTIONS = 3      # alternatives shown for one outgoing player
 CLUB_LIMIT = 3
+# An unavailable or minutes-starved player contributes nothing, so a candidate does not have to beat his
+# (pre-injury) score: the absolute floor is enough.
+ABSENCE_KINDS = ("unavailable", "minutes")
+# Fallback tier: a player who is fit and plays real minutes, but misses a reliability rule above.
+REPLACEMENT_BACKUP_MIN_MPA = 45
+REPLACEMENT_BACKUP_MIN_PLAYING_FACTOR = 0.6
+REPLACEMENT_PRICE_PENALTY = 1.5      # engine points taken off per £1m a candidate costs above the outgoing player
+REPLACEMENT_POPULARITY_BONUS = 3.0   # most engine points a heavily transferred-in player adds (tie-breaker size)
+POPULAR_MIN_RANK = 0.9               # top 10% of his position by transfers in this gameweek => "Popular pick"
+TIER_LABELS = {"best": "Top pick", "good": "Solid option", "backup": "Backup option"}
 
 RESULT_TTL = 10 * 60
 POPULATION_TTL = 30 * 60
@@ -698,6 +710,14 @@ def slump_stats(players, gameweek, window_ids):
 
 
 
+def _window_points(stats, window_set):
+    """{"points", "games"} a player scored in the calendar window (shown on the replacement card)."""
+    gws = stats.get("last_gws", [])
+    points = stats.get("last_game_points", [])
+    in_window = [p for gw, p in zip(gws, points) if gw in window_set]
+    return {"points": int(sum(in_window)), "games": len(in_window)}
+
+
 def _replacement_window_profile(stats, eligible_gws, window_set, form_median):
     """Reliability of a replacement candidate over the calendar window. Returns None when he fails,
     else {"points", "games"} for that window (shown on the replacement card).
@@ -708,7 +728,6 @@ def _replacement_window_profile(stats, eligible_gws, window_set, form_median):
 
     gws = stats.get("last_gws", [])
     minutes = stats.get("last_appearance_minutes", [])
-    points = stats.get("last_game_points", [])
 
     played = {gw for gw in gws if gw in window_set}      # distinct gameweeks, safe for doubles
     allowed_missing = REPLACEMENT_MAX_MISSED
@@ -727,28 +746,24 @@ def _replacement_window_profile(stats, eligible_gws, window_set, form_median):
         if shrunk < form_median:
             return None
 
-    in_window = [p for gw, p in zip(gws, points) if gw in window_set]
-    return {"points": int(sum(in_window)), "games": len(in_window)}
+    return _window_points(stats, window_set)
 
 
 # ---------------------------------------------------------------------------
-# Same-price replacement
+# Replacement
 # ---------------------------------------------------------------------------
 def _replacement_pool(position, gameweek, window_ids, env):
-    """Engine scores of every reliable, fit player of a position (cached, shared by all users)."""
-    cache_key = f"squad:pool:v3:{position}:{gameweek.fpl_id}:{window_ids[0]}:{SQUAD_HORIZON}"
+    """Engine scores of every fit player of a position who has played (cached, shared by all users).
+
+    Each entry says whether he passes the full reliability rules ("reliable") and carries the raw numbers the
+    lower fallback tiers need, so a player who misses one rule is ranked later instead of vanishing."""
+    cache_key = f"squad:pool:v4:{position}:{gameweek.fpl_id}:{window_ids[0]}:{SQUAD_HORIZON}"
     try:
         cached = redis_client.get(cache_key)
         if cached:
             return json.loads(cached)
     except Exception:
         logger.warning("Replacement pool cache read failed", exc_info=True)
-
-    fixture_ctx, engine_pop = env["fixture_ctx"][position], env["engine_pop"][position]
-    agg = _aggregate_stats(position, gameweek, window_ids, ratings=env["ratings"])
-    players = Player.objects.select_related("team").filter(position=position, id__in=list(agg))
-
-    pool = []
 
     fixture_ctx, engine_pop = env["fixture_ctx"][position], env["engine_pop"][position]
     agg = _aggregate_stats(position, gameweek, window_ids, ratings=env["ratings"])
@@ -762,36 +777,39 @@ def _replacement_pool(position, gameweek, window_ids, env):
         team_gws[home_id].add(int(gw))
         team_gws[away_id].add(int(gw))
     form_median = engine_pop["medians"]["form_recent"]
-    
+
+    pool = []
     for p in players:
         r = _score_player(p, agg, window_ids, engine_pop, fixture_ctx, apply_elite_floor=False)
-        if (
-            r["availability"]["multiplier"] < CHANCE_MIN_AVAILABILITY
-            or r["low_sample"]
-            or r["last_games_used"] < REPLACEMENT_MIN_GAMES
-            or r["minutes_per_appearance"] < REPLACEMENT_MIN_MPA
-            or r["playing_factor"] < REPLACEMENT_MIN_PLAYING_FACTOR
-        ):
-            continue
+        if r["availability"]["multiplier"] < CHANCE_MIN_AVAILABILITY or r["last_games_used"] < 1:
+            continue    # out or doubtful, or has not played yet: never a suggestion at any tier
         profile = _replacement_window_profile(
             agg[p.id], team_gws.get(p.team_id, set()) & window_set, window_set, form_median
         )
-        if profile is None:
-            continue
+        reliable = (
+            profile is not None
+            and not r["low_sample"]
+            and r["last_games_used"] >= REPLACEMENT_MIN_GAMES
+            and r["minutes_per_appearance"] >= REPLACEMENT_MIN_MPA
+            and r["playing_factor"] >= REPLACEMENT_MIN_PLAYING_FACTOR
+        )
+        shown = profile or _window_points(agg[p.id], window_set)
         pool.append({
             "id": p.id, "name": p.web_name, "team": r["team"], "team_id": p.team_id,
             "position": position, "price": r["price"], "score": r["score"], "code": p.code,
             "photo_url": r["photo_url"], "fixtures": r["fixtures"],
-            "recent_points": profile["points"], "games": profile["games"],   # CHANGED
+            "recent_points": shown["points"], "games": shown["games"],
+            "reliable": reliable,
+            "mpa": r["minutes_per_appearance"], "playing_factor": r["playing_factor"],
+            "ownership": float(p.selected_by_percent),
+            "transfers_in": int(p.transfers_in_event or 0),
         })
-
 
     try:
         redis_client.set(cache_key, json.dumps(pool), ex=POOL_TTL)
     except Exception:
         logger.warning("Replacement pool cache write failed", exc_info=True)
     return pool
-    
 
 
 def _replacement_budget(out_player, bank=None):
@@ -799,41 +817,96 @@ def _replacement_budget(out_player, bank=None):
     return float(out_player.price) + max(bank or 0.0, 0.0) + REPLACEMENT_EXTRA_BUDGET
 
 
-def _pick_replacements(out_player, out_score, squad_players, pool, bank=None, limit=None):
-    """Up to `limit` pool candidates (best first) at the outgoing player's price plus the bank, who
-    clearly beat him and keep the squad within the club limit. [] when nothing is clearly better."""
+def _transfer_ranks(pool):
+    """{player id: 0-1}: how this gameweek's transfers-in compare with the rest of the position (share of the
+    pool he beats). All zeros when nobody has any (the field is not synced yet), so it then changes nothing."""
+    if not any(c.get("transfers_in") for c in pool):
+        return {}
+    values = [c.get("transfers_in", 0) for c in pool]
+    return {c["id"]: sum(1 for v in values if v < c.get("transfers_in", 0)) / len(values) for c in pool}
+
+
+def _pick_replacements(out_player, out_score, squad_players, pool, bank=None, limit=None, kind=None):
+    """Up to `limit` candidates, best first. Never more expensive than the outgoing player's price plus the
+    bank, never already owned, never a fourth player from one club.
+
+    Tiers, first non-empty one wins (each option says which it came from):
+      best    reliable and clearly better: beats the outgoing player by REPLACEMENT_MIN_UPGRADE (for an absent
+              or minutes-starved player the absolute floor is enough, he is not producing anything)
+      good    reliable and at least REPLACEMENT_MIN_SCORE
+      backup  fit, plays real minutes, but misses a reliability rule
+      backup  anyone fit who has played (so a "move on" card always has something to point at)
+    Ranking: engine score, minus REPLACEMENT_PRICE_PENALTY per £1m above the outgoing player's price (cheaper
+    players are never penalised), plus a small bonus for heavily transferred-in players. When none of the
+    options costs less than the outgoing player, the best solid-or-better cheaper one takes the last slot."""
     limit = limit or REPLACEMENT_MAX_OPTIONS
     squad_ids = {p.id for p in squad_players}
     club_counts = Counter(p.team_id for p in squad_players)
     club_counts[out_player.team_id] -= 1  # he leaves
+    out_price = float(out_player.price)
     budget = _replacement_budget(out_player, bank)
-    floor = max(out_score + REPLACEMENT_MIN_UPGRADE, REPLACEMENT_MIN_SCORE)
+    ranks = _transfer_ranks(pool)
 
-    options = [
+    eligible = [
         c for c in pool
         if c["id"] not in squad_ids
         and c["price"] <= budget + 1e-9
-        and c["score"] >= floor
         and club_counts[c["team_id"]] < CLUB_LIMIT
     ]
-    options.sort(key=lambda c: c["score"], reverse=True)
+    if not eligible:
+        return []
+
+    top_floor = (
+        REPLACEMENT_MIN_SCORE if kind in ABSENCE_KINDS
+        else max(out_score + REPLACEMENT_MIN_UPGRADE, REPLACEMENT_MIN_SCORE)
+    )
+    is_best = lambda c: c["reliable"] and c["score"] >= top_floor
+    is_good = lambda c: c["reliable"] and c["score"] >= REPLACEMENT_MIN_SCORE
+    is_backup = lambda c: (c["mpa"] >= REPLACEMENT_BACKUP_MIN_MPA
+                           and c["playing_factor"] >= REPLACEMENT_BACKUP_MIN_PLAYING_FACTOR)
+    # Each tier includes the one above it, so the first non-empty tier is also the widest pool that still
+    # holds the best candidates.
+    group = next((g for g in ([c for c in eligible if test(c)] for test in (is_best, is_good, is_backup))
+                  if g), eligible)
+
+    def tier_of(c):
+        return TIER_LABELS["best" if is_best(c) else "good" if is_good(c) else "backup"]
+
+    def rank_key(c):
+        penalty = REPLACEMENT_PRICE_PENALTY * max(0.0, c["price"] - out_price)
+        return c["score"] - penalty + REPLACEMENT_POPULARITY_BONUS * ranks.get(c["id"], 0.0)
+
+    group.sort(key=rank_key, reverse=True)
+    chosen = group[:limit]
+    if not any(c["price"] <= out_price + 1e-9 for c in chosen):
+        # A cheaper player is always considered: when he is at least a solid option he takes the last slot,
+        # even if the winning tier (e.g. clear upgrades only) had none.
+        cheaper_pool = [c for c in eligible if c["price"] <= out_price + 1e-9 and (is_good(c) or c in group)]
+        if cheaper_pool:
+            cheapest_best = max(cheaper_pool, key=rank_key)
+            chosen = sorted(chosen[:limit - 1] + [cheapest_best], key=rank_key, reverse=True)
+
     return [
         {
             "id": c["id"], "name": c["name"], "team": c["team"], "position": c["position"],
             "price": c["price"], "code": c["code"], "photo_url": c["photo_url"],
             "next_fixtures": _format_fixtures(c["fixtures"]),
             "recent_points": c["recent_points"], "games": c["games"],
+            "price_diff": round(c["price"] - out_price, 1),   # negative = cheaper than the outgoing player
+            "ownership": c.get("ownership"),
+            "popular": ranks.get(c["id"], 0.0) >= POPULAR_MIN_RANK,
+            "tier": tier_of(c),
         }
-        for c in options[:limit]
+        for c in chosen
     ]
 
 
-def _suggest_replacements(ev, squad_players, gameweek, window_ids, env, bank=None):
+def _suggest_replacements(ev, squad_players, gameweek, window_ids, env, bank=None, kind=None):
     position = ev["player"].position
     if not ev.get("engine") or not env["engine_pop"].get(position):
         return []
     pool = _replacement_pool(position, gameweek, window_ids, env)
-    return _pick_replacements(ev["player"], ev["engine"]["score"], squad_players, pool, bank)
+    return _pick_replacements(ev["player"], ev["engine"]["score"], squad_players, pool, bank, kind=kind)
 
 
 
@@ -1126,7 +1199,7 @@ def _insight(title_key, kind, ev, window_ids, lang, replacement=None, replacemen
             "next_fixtures": _format_fixtures(ev["fixture"]["fixtures"]),
             "hard_fixture": ev["fixture"]["hard"],
         },
-        "replacement": replacement,  # same-price swap (move_on only); None when nothing is clearly better
+        "replacement": replacement,  # best swap (move_on only); a move-on card always has one
         "replacement_options": replacement_options or [],   # up to 3, best first
         # Price ceiling used for the search (outgoing price + bank), so the page can state the range.
         "replacement_budget": round(replacement_budget, 1) if replacement_budget is not None else None,
@@ -1159,7 +1232,7 @@ def get_squad_insights(team_input, lang="en"):
     slots, picks_name, pending, bank = _load_squad(team_id, gameweek)
 
     squad_key = squad_fingerprint(slots)
-    cache_key = f"squad:insights:v11:{team_id}:{squad_key}:{gameweek.fpl_id}:{lang}"
+    cache_key = f"squad:insights:v12:{team_id}:{squad_key}:{gameweek.fpl_id}:{lang}"
     try:
         cached = redis_client.get(cache_key)
         if cached:
@@ -1170,6 +1243,19 @@ def get_squad_insights(team_input, lang="en"):
     squad_players, starters = _load_players(slots)
     evals, env = _collect_evals(starters, gameweek, window_ids)
     chance, move_on = _classify(evals)
+
+    # A "Time to move on" card must always come with at least one replacement. The search has fallback tiers,
+    # so an empty result means there is genuinely nobody fit to point at (or no engine data): the card is
+    # left out then, instead of telling the person to move on with nowhere to go.
+    options = []
+    if move_on:
+        options = _suggest_replacements(
+            move_on[0], squad_players, gameweek, window_ids, env, bank, kind=move_on[1]
+        )
+        if not options:
+            logger.warning("No replacement found for %s (%s); skipping the move-on card",
+                           move_on[0]["player"].web_name, move_on[1])
+            move_on = None
 
     # Both cards' sentences are polished by the LLM at the same time instead of one after the other, so the
     # slowest case costs one timeout, not two. The polish does no database work, so plain threads are safe.
@@ -1196,9 +1282,8 @@ def get_squad_insights(team_input, lang="en"):
         ))
     if move_on:
         move_ev, move_kind, move_strength = move_on
-        options = _suggest_replacements(move_ev, squad_players, gameweek, window_ids, env, bank)
         insights.append(_insight("move_on", move_kind, move_ev, window_ids, lang,
-                                 options[0] if options else None, options, strength=move_strength,
+                                 options[0], options, strength=move_strength,
                                  replacement_budget=_replacement_budget(move_ev["player"], bank), bank=bank,
                                  reason=next(reasons)))
     result = {
@@ -1243,4 +1328,41 @@ def debug_squad_evals(team_input):
     print("chance :", chance and (chance[0]["player"].web_name, chance[1]))
     print("move_on:", move_on and (move_on[0]["player"].web_name, move_on[1], move_on[2]))
     if move_on:
-        print("replacements:", _suggest_replacements(move_on[0], squad_players, gameweek, window_ids, env, bank))
+        print("replacements:", _suggest_replacements(move_on[0], squad_players, gameweek, window_ids, env, bank,
+                                                      kind=move_on[1]))
+
+
+def debug_replacement_candidate(team_input, name):
+    """Shell helper: why a named player is or is not offered as a replacement on this squad's move-on card.
+    Prints his pool entry (None = out/doubtful or has not played) and which tier rules he passes."""
+    team_id = parse_team_id(team_input)
+    gameweek, window_ids = _target_and_window()
+    slots, _, _, bank = _load_squad(team_id, gameweek)
+    squad_players, starters = _load_players(slots)
+    evals, env = _collect_evals(starters, gameweek, window_ids)
+    _, move_on = _classify(evals)
+    if not move_on:
+        print("This squad has no move-on card.")
+        return
+    out = move_on[0]
+    out_player, out_score = out["player"], out["engine"]["score"] if out.get("engine") else None
+    candidate = Player.objects.select_related("team").filter(web_name__icontains=name).first()
+    if candidate is None:
+        print(f"No player matching {name!r}.")
+        return
+    print(f"move-on: {out_player.web_name} ({move_on[1]}) engine={out_score} price={out_player.price} bank={bank}")
+    print(f"candidate: {candidate.web_name} {candidate.position} price={candidate.price} "
+          f"owned={candidate.selected_by_percent}% status={candidate.status} "
+          f"chance={candidate.chance_of_playing_next_round}")
+    if candidate.position != out_player.position:
+        print("Different position from the outgoing player: never a replacement.")
+        return
+    entry = next((c for c in _replacement_pool(candidate.position, gameweek, window_ids, env)
+                  if c["id"] == candidate.id), None)
+    print("pool entry:", entry)
+    if entry:
+        print("reliable:", entry["reliable"], "| score:", entry["score"],
+              "| affordable:", entry["price"] <= _replacement_budget(out_player, bank) + 1e-9,
+              "| in squad:", candidate.id in {p.id for p in squad_players})
+    print("offered:", [o["name"] for o in _suggest_replacements(out, squad_players, gameweek, window_ids, env, bank,
+                                                                kind=move_on[1])])

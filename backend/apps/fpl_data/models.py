@@ -38,6 +38,9 @@ class Player(models.Model):
     form = models.DecimalField(max_digits=4, decimal_places=1, default=0)
     total_points = models.IntegerField(default=0)
     selected_by_percent = models.DecimalField(max_digits=5, decimal_places=1, default=0)
+    # Transfers in during the current gameweek ('transfers_in_event'): a "popular right now" signal used to rank
+    # Squad Check replacements. 0 until the next bootstrap sync fills it.
+    transfers_in_event = models.PositiveIntegerField(default=0)
 
     # Season-to-date underlying stats (from bootstrap-static)
     expected_goals = models.DecimalField(max_digits=6, decimal_places=2, default=0)

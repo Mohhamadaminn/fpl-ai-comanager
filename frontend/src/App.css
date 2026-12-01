@@ -1675,6 +1675,9 @@
 .squad-replacement-item .squad-chip {
   background: var(--bg);
 }
+.squad-chip--tier { color: var(--text-h); border-color: var(--border-strong); }
+.squad-chip--top { color: var(--accent); border-color: var(--accent-border); }
+.squad-chip--popular { color: #facc15; border-color: #facc15; }
 
 
 .player-select-chosen-photo {
@@ -1858,6 +1861,21 @@
   pointer-events: none;
 }
 
+/* PuckFPL logo printed on the grass: white-tinted so it reads as a lawn print, behind the players */
+.pitch-watermark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 0;
+  width: min(62%, 380px);
+  height: auto;
+  transform: translate(-50%, -50%);
+  opacity: 0.12;
+  filter: grayscale(1) brightness(2);
+  pointer-events: none;
+  user-select: none;
+}
+
 .pitch-formation {
   position: absolute;
   top: 8px;
@@ -2027,6 +2045,8 @@
 .pd-tags:empty { display: none; }
 .pd-tag { padding: 2px 10px; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--text); font-size: 11px; }
 .pd-tag--prime { border-color: #facc15; color: #facc15; }
+.pd-tag--template { border-color: #38bdf8; color: #38bdf8; }
+.pd-tag--differential { border-color: #c084fc; color: #c084fc; }
 
 .pd-recent { display: flex; align-items: center; gap: 10px; margin-top: 14px; color: var(--text); font-size: 12px; }
 .pd-recent ul { display: flex; gap: 6px; margin: 0; padding: 0; list-style: none; }

@@ -488,9 +488,24 @@ class VerdictTests(SimpleTestCase):
         for price, expected in ((7.5, False), (9.0, True), (14.5, True)):
             player = type("Pl", (), {"id": 1, "web_name": "x", "price": price, "team": type("T", (), {"short_name": "T"})(),
                                       "position": "MID", "code": 1, "status": "a", "news": "",
-                                      "chance_of_playing_next_round": None})()
+                                      "chance_of_playing_next_round": None,
+                                      "selected_by_percent": 12.0})()
             self.assertEqual(xp._player_entry(player, result, 1, prime=0.9)["premium"], expected)
         self.assertFalse(xp._player_entry(player, result, 1, prime=0.3)["premium"])
+
+    def test_ownership_tag_has_three_states_with_inclusive_lower_bounds(self):
+        cases = ((0, "differential"), (4.9, "differential"), (5.0, "medium"), (19.9, "medium"),
+                 (20.0, "template"), (63.4, "template"), (None, "differential"))
+        for ownership, expected in cases:
+            self.assertEqual(xp.ownership_tag(ownership), expected, ownership)
+
+    def test_the_entry_exposes_ownership_and_its_tag(self):
+        result = {"xp": 5, "p_play": 1, "fixtures": [], "low_data": False}
+        player = type("Pl", (), {"id": 1, "web_name": "x", "price": 7.0, "team": type("T", (), {"short_name": "T"})(),
+                                 "position": "MID", "code": 1, "status": "a", "news": "",
+                                 "chance_of_playing_next_round": None, "selected_by_percent": 23.4})()
+        entry = xp._player_entry(player, result, 1)
+        self.assertEqual((entry["ownership"], entry["ownership_tag"]), (23.4, "template"))
 
     def test_only_attackers_can_be_premium(self):
         pool = [(5.0 + i * 0.5, float(i * 2)) for i in range(20)]

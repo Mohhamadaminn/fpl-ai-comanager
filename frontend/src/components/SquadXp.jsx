@@ -38,6 +38,13 @@ function PitchPlayer({ player, selected, onSelect }) {
   );
 }
 
+// Ownership tag from the API: how widely the player is owned across all FPL managers.
+const OWNERSHIP_TAGS = {
+  template: "Template player",
+  medium: "Medium ownership",
+  differential: "Differential",
+};
+
 function PlayerDetail({ player, onClose, innerRef }) {
   const { verdict } = player;
   const badge = statusBadge(player);
@@ -65,6 +72,9 @@ function PlayerDetail({ player, onClose, innerRef }) {
         {badge && <span className={`player-status-badge player-status-badge--${badge.tone}`}>{badge.label}</span>}
         {player.faces_top_team && <span className="pd-tag">Faces a top-5 side</span>}
         {player.premium && <span className="pd-tag pd-tag--prime">Premium player</span>}
+        {OWNERSHIP_TAGS[player.ownership_tag] && (
+          <span className={`pd-tag pd-tag--${player.ownership_tag}`}>{OWNERSHIP_TAGS[player.ownership_tag]}</span>
+        )}
         {player.low_data && <span className="pd-tag">Few games played</span>}
       </div>
 
@@ -156,6 +166,7 @@ function SquadXp({ data }) {
       </header>
 
       <div className="pitch" ref={pitchRef}>
+        <img className="pitch-watermark" src="/logo.png" alt="" aria-hidden="true" draggable="false" />
         {data.formation && <span className="pitch-formation">{data.formation}</span>}
         <div className="pitch-rows">
           {rows.map(

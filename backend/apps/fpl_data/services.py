@@ -132,6 +132,7 @@ def sync_bootstrap_data():
                 "form": player_data["form"] or 0,
                 "total_points": player_data["total_points"],
                 "selected_by_percent": player_data["selected_by_percent"],
+                "transfers_in_event": player_data.get("transfers_in_event") or 0,
                 "expected_goals": player_data.get("expected_goals") or 0,
                 "expected_assists": player_data.get("expected_assists") or 0,
                 "expected_goal_involvements": player_data.get("expected_goal_involvements") or 0,

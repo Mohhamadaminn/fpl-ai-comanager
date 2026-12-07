@@ -4,6 +4,8 @@ import requests
 from telegram import Bot
 import logging
 from django.conf import settings
+from django.core.cache import cache
+from django.db import transaction
 from .services import sync_bootstrap_data, sync_live_gameweek_stats, sync_fixtures, format_squad_performance_message
 from .models import Gameweek, PlayerGameweekStat
 
@@ -27,37 +29,59 @@ def sync_bootstrap_task():
             sync_live_gameweek_stats(gameweek.fpl_id)
 
 
-def finalize_finished_gameweeks():
-    """Mark a current gameweek final once every fixture is complete.
+# Remembers that the official (FPL-confirmed) data of a gameweek was fetched once, so the 5-minute
+# task stops calling FPL for it. Losing the key only costs one extra fetch.
+OFFICIAL_SYNCED_KEY = "fpl:gw:{}:official_synced"
+OFFICIAL_SYNCED_TTL = 14 * 24 * 3600
 
-    FPL's bootstrap endpoint can lag behind the fixtures/live endpoint. Fixture
-    completion is therefore used as the local finalization signal, while the
-    regular bootstrap task remains responsible for FPL's authoritative flags.
+
+def finalize_finished_gameweeks():
+    """Make the points of the current gameweek usable as soon as every match is over.
+
+    FPL only sets `finished` on fixtures (and the gameweek) once the whole gameweek is checked, often
+    a day after the last match. In between, fixtures are `finished_provisional` and the live
+    endpoint already has the points with bonus. So:
+
+    - every fixture finished or provisional -> the stats are stored as final (is_final=True) and
+      refreshed on every run, so late corrections still arrive while FPL finalizes the gameweek;
+    - once FPL itself marks every fixture finished -> one last fetch, then the gameweek flags are
+      flipped and the 5-minute task stops calling FPL for it.
+
+    Returns True when the gameweek was handled here (the plain live sync must be skipped).
     """
     current = Gameweek.objects.filter(is_current=True).first()
     if not current:
-        return
-
-    fixtures = current.fixtures.all()
-    if not fixtures.exists() or fixtures.filter(finished=False).exists():
         return False
 
-    current.finished = True
-    current.is_current = False
-    current.save(update_fields=["finished", "is_current"])
+    fixtures = current.fixtures.all()
+    if not fixtures.exists() or fixtures.filter(finished=False, finished_provisional=False).exists():
+        return False  # matches are still to be played
 
-    PlayerGameweekStat.objects.filter(gameweek=current).update(is_final=True)
-    sync_live_gameweek_stats(current.fpl_id)
+    official = current.finished or not fixtures.filter(finished=False).exists()
+    marker = OFFICIAL_SYNCED_KEY.format(current.fpl_id)
+    if official and cache.get(marker):
+        return True
 
-    next_gameweek = (
-        Gameweek.objects.filter(fpl_id__gt=current.fpl_id)
-        .order_by("fpl_id")
-        .first()
-    )
-    if next_gameweek:
-        Gameweek.objects.filter(is_next=True).exclude(pk=next_gameweek.pk).update(is_next=False)
-        next_gameweek.is_next = True
-        next_gameweek.save(update_fields=["is_next"])
+    # Fetch BEFORE flipping any flag: if the request fails nothing has changed, so the next run
+    # (or the Celery retry) just tries again instead of leaving stale stats marked as final.
+    sync_live_gameweek_stats(current.fpl_id, final=True)
+
+    if official:
+        next_gameweek = (
+            Gameweek.objects.filter(fpl_id__gt=current.fpl_id)
+            .order_by("fpl_id")
+            .first()
+        )
+        with transaction.atomic():
+            current.finished = True
+            current.is_current = False
+            current.save(update_fields=["finished", "is_current"])
+            PlayerGameweekStat.objects.filter(gameweek=current).update(is_final=True)
+            if next_gameweek:
+                Gameweek.objects.filter(is_next=True).exclude(pk=next_gameweek.pk).update(is_next=False)
+                next_gameweek.is_next = True
+                next_gameweek.save(update_fields=["is_next"])
+        cache.set(marker, 1, OFFICIAL_SYNCED_TTL)
 
     return True
 
@@ -65,9 +89,17 @@ def finalize_finished_gameweeks():
 @shared_task(**FPL_SYNC_RETRY)
 def sync_live_stats_task():
     current_gw = Gameweek.objects.filter(is_current=True).first()
-    if current_gw:
-        if not finalize_finished_gameweeks():
-            sync_live_gameweek_stats(current_gw.fpl_id)
+    if not current_gw:
+        return
+
+    # Fixture completion is the finalization signal, so it must be fresh. The 6-hourly fixtures
+    # task is far too slow for that: refresh only the current gameweek's fixtures (one small
+    # request) until FPL has officially finished all of them.
+    if not current_gw.finished or current_gw.fixtures.filter(finished=False).exists():
+        sync_fixtures(current_gw.fpl_id)
+
+    if not finalize_finished_gameweeks():
+        sync_live_gameweek_stats(current_gw.fpl_id)
 
 
 @shared_task(**FPL_SYNC_RETRY)

@@ -151,8 +151,11 @@ def sync_bootstrap_data():
         )
 
 
-def sync_fixtures():
-    response = requests.get(f"{FPL_BASE_URL}/fixtures/", timeout=FPL_TIMEOUT)
+def sync_fixtures(event_id: int | None = None):
+    """Sync fixtures. With event_id only that gameweek's fixtures are fetched (cheap enough
+    to run every few minutes while a gameweek is being finalized)."""
+    params = {"event": event_id} if event_id else None
+    response = requests.get(f"{FPL_BASE_URL}/fixtures/", params=params, timeout=FPL_TIMEOUT)
     response.raise_for_status()
     data = response.json()
 
@@ -174,13 +177,16 @@ def sync_fixtures():
                 "difficulty_away": fixture_data.get("team_a_difficulty"),
                 "kickoff_time": fixture_data.get("kickoff_time"),
                 "finished": fixture_data.get("finished", False),
+                "finished_provisional": fixture_data.get("finished_provisional", False),
                 "team_home_score": fixture_data.get("team_h_score"),
                 "team_away_score": fixture_data.get("team_a_score"),
             },
         )
 
 
-def sync_live_gameweek_stats(gameweek_fpl_id: int):
+def sync_live_gameweek_stats(gameweek_fpl_id: int, final: bool | None = None):
+    """Store the live stats of a gameweek. `final` overrides the is_final flag so a gameweek can be
+    finalized in one step: fetch the last (bonus-included) data first, flip the flags afterwards."""
     response = requests.get(f"{FPL_BASE_URL}/event/{gameweek_fpl_id}/live/", timeout=15)
     response.raise_for_status()
     data = response.json()
@@ -210,7 +216,7 @@ def sync_live_gameweek_stats(gameweek_fpl_id: int):
                 expected_goals_conceded=stats.get("expected_goals_conceded") or 0,
                 bps=stats.get("bps", 0),
                 ict_index=stats.get("ict_index") or 0,
-                is_final=gameweek.finished,
+                is_final=gameweek.finished if final is None else final,
                 clearances_blocks_interceptions=stats.get("clearances_blocks_interceptions") or 0,
                 recoveries=stats.get("recoveries") or 0,
                 tackles=stats.get("tackles") or 0,

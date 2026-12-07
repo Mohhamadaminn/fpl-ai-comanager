@@ -94,6 +94,10 @@ class Fixture(models.Model):
     difficulty_away = models.PositiveSmallIntegerField(null=True, blank=True)  # FDR for away team
     kickoff_time = models.DateTimeField(null=True, blank=True)
     finished = models.BooleanField(default=False)
+    # The match is over and bonus points are in, but FPL has not officially finalized it yet. FPL only
+    # flips `finished` once the whole gameweek is checked (often a day later), so this is the signal
+    # that the points are usable.
+    finished_provisional = models.BooleanField(default=False)
 
     # Real final score ('team_h_score' / 'team_a_score' from the FPL fixtures endpoint); None until the
     # match is played or the fixtures are synced again. Includes own goals, unlike summing players' goals.

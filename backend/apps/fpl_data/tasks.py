@@ -35,6 +35,16 @@ OFFICIAL_SYNCED_KEY = "fpl:gw:{}:official_synced"
 OFFICIAL_SYNCED_TTL = 14 * 24 * 3600
 
 
+def _official_already_synced(marker):
+    """The marker only saves a repeated fetch, so a cache outage must never break the sync:
+    if it cannot be read, assume "not synced" (worst case: one extra fetch)."""
+    try:
+        return bool(cache.get(marker))
+    except Exception:
+        logger.warning("Could not read the official-sync marker", exc_info=True)
+        return False
+
+
 def finalize_finished_gameweeks():
     """Make the points of the current gameweek usable as soon as every match is over.
 
@@ -59,7 +69,7 @@ def finalize_finished_gameweeks():
 
     official = current.finished or not fixtures.filter(finished=False).exists()
     marker = OFFICIAL_SYNCED_KEY.format(current.fpl_id)
-    if official and cache.get(marker):
+    if official and _official_already_synced(marker):
         return True
 
     # Fetch BEFORE flipping any flag: if the request fails nothing has changed, so the next run
@@ -81,7 +91,10 @@ def finalize_finished_gameweeks():
                 Gameweek.objects.filter(is_next=True).exclude(pk=next_gameweek.pk).update(is_next=False)
                 next_gameweek.is_next = True
                 next_gameweek.save(update_fields=["is_next"])
-        cache.set(marker, 1, OFFICIAL_SYNCED_TTL)
+        try:
+            cache.set(marker, 1, OFFICIAL_SYNCED_TTL)
+        except Exception:
+            logger.warning("Could not store the official-sync marker", exc_info=True)
 
     return True
 

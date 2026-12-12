@@ -193,3 +193,10 @@ GitHub: [@Mohhamadaminn](https://github.com/Mohhamadaminn)
 ## License
 
 Personal portfolio project. All rights reserved unless a license file says otherwise. Not affiliated with the Premier League or Fantasy Premier League.
+## Languages
+
+The website is Persian (RTL) by default with an English (LTR) switcher in the header. The choice is stored in `localStorage` (`puckfpl-lang`); `?lang=en|fa` overrides it.
+
+- Frontend texts: `frontend/src/i18n/en.js` and `fa.js` (same keys, same `{placeholders}`). Test: `cd frontend && npm test`.
+- Backend: the API endpoints `compare-players`, `squad-insights` and `squad-xp` accept an optional `lang` (`en` default, `fa`). Texts live in `backend/apps/fpl_data/web_text.py`. Test: `python manage.py test apps.fpl_data.test_i18n`.
+- Telegram bot texts are unchanged (`notifications/translations.py`).

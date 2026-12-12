@@ -722,7 +722,7 @@ class SquadXpEndpointTests(SimpleTestCase):
         with mock.patch("apps.fpl_data.views.get_squad_expected_points", return_value={"ok": True}) as fn:
             response = self.post({"team": "123456"})
         self.assertEqual((response.status_code, response.json()), (200, {"ok": True}))
-        fn.assert_called_once_with("123456")
+        fn.assert_called_once_with("123456", "en")
 
     def test_value_errors_become_400_with_a_message(self):
         with mock.patch("apps.fpl_data.views.get_squad_expected_points", side_effect=ValueError("Team not found.")):

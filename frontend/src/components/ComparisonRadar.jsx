@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useI18n } from "../i18n";
 import {
   Radar, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
   ResponsiveContainer, Tooltip,
@@ -64,6 +65,7 @@ function RadarLegend({ nameA, nameB }) {
 }
 
 function ComparisonRadar({ playerA, playerB }) {
+  const { t } = useI18n();
   const [narrow, setNarrow] = useState(false);
   const [active, setActive] = useState(null); // label of the axis the user is pointing at
   const keys = Object.keys(playerA.breakdown);
@@ -87,6 +89,8 @@ function ComparisonRadar({ playerA, playerB }) {
 
   return (
     <>
+      {/* The chart itself always stays left-to-right; only the caption below follows the page direction. */}
+      <div dir="ltr">
       <ResponsiveContainer
         width="100%"
         height={340}
@@ -119,13 +123,14 @@ function ComparisonRadar({ playerA, playerB }) {
         </RadarChart>
       </ResponsiveContainer>
       <RadarLegend nameA={nameA} nameB={nameB} />
+      </div>
       <p className="radar-caption">
         {active && descriptions[active] ? (
           <>
             <strong>{active}:</strong> {descriptions[active]}
           </>
         ) : (
-          "Hover over (or tap) a label on the chart to see what it means."
+          t("radar.hint")
         )}
       </p>
     </>

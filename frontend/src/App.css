@@ -89,54 +89,139 @@
   width: auto;
 }
 
+/* Nav: a glass capsule with a pill for the section on screen. */
 .site-nav {
   display: flex;
-  gap: 28px;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .site-nav button {
   background: none;
   border: none;
+  border-radius: 999px;
   color: var(--text);
   font-size: 14px;
   cursor: pointer;
-  padding: 6px 0;
+  padding: 7px 16px;
   position: relative;
-  transition: color 0.2s ease;
+  transition: color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
 }
 
 .site-nav button:hover {
-  color: var(--accent);
+  color: var(--text-h);
+  background: rgba(255, 255, 255, 0.06);
 }
+
+/* A thin line in the logo colours under the whole bar. */
+.site-header {
+  border-bottom-color: transparent;
+}
+
+.site-header::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--accent) 22%, var(--side-b) 55%, var(--amber) 82%, transparent);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.site-header-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Language switch: two options on one track, a lit thumb slides under the chosen one. */
+.lang-toggle {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  isolation: isolate;
+}
+
+.lang-toggle-thumb {
+  position: absolute;
+  z-index: -1;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 999px;
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent-border), 0 0 14px rgba(0, 211, 254, 0.18);
+  transition: transform 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.lang-toggle[data-active="1"] .lang-toggle-thumb {
+  transform: translateX(100%);
+}
+
+.lang-toggle button {
+  min-width: 62px;
+  padding: 5px 12px;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 0.2s ease;
+}
+
+.lang-toggle button:hover { color: var(--text-h); }
+.lang-toggle button.active { color: var(--accent); font-weight: 600; }
 
 .site-nav-toggle {
   display: none;
   flex-direction: column;
+  justify-content: center;
   gap: 4px;
-  background: none;
-  border: none;
+  width: 38px;
+  height: 38px;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  border-radius: 12px;
   cursor: pointer;
-  padding: 4px;
+  padding: 0;
 }
 
 .site-nav-toggle span {
-  width: 20px;
+  width: 18px;
   height: 2px;
   background: var(--text-h);
   border-radius: 2px;
+  transition: transform 0.25s ease, opacity 0.2s ease;
 }
+
+.site-nav-toggle.open span:nth-child(1) { transform: translateY(6px) rotate(45deg); }
+.site-nav-toggle.open span:nth-child(2) { opacity: 0; }
+.site-nav-toggle.open span:nth-child(3) { transform: translateY(-6px) rotate(-45deg); }
 
 @media (max-width: 720px) {
   .site-nav {
     position: absolute;
     top: 100%;
-    left: 0;
-    right: 0;
-    background: var(--bg);
-    border-bottom: 1px solid var(--border);
+    inset-inline: 12px;
+    margin-top: 8px;
+    background: #031638;
+    border: 1px solid var(--border-strong);
+    border-radius: 18px;
+    box-shadow: var(--shadow);
     flex-direction: column;
-    gap: 0;
-    padding: 8px 24px;
+    gap: 2px;
+    padding: 8px;
     display: none;
   }
 
@@ -145,15 +230,17 @@
   }
 
   .site-nav button {
-    padding: 12px 0;
-    text-align: left;
+    padding: 12px 14px;
+    text-align: start;
     width: 100%;
-    border-bottom: 1px solid var(--border);
+    border-radius: 12px;
   }
 
   .site-nav-toggle {
     display: flex;
   }
+
+  .lang-toggle button { min-width: 0; padding: 5px 10px; font-size: 12px; }
 }
 
 
@@ -669,6 +756,19 @@
   padding-left: 16px;
 }
 
+.compare-stat-value .stat-main,
+.compare-stat-value .stat-sub {
+  display: block;
+}
+
+.compare-stat-value .stat-sub {
+  margin-top: 2px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+}
+
 .compare-stat-label {
   color: var(--text);
   font-size: 12px;
@@ -839,7 +939,21 @@
   transition: background 0.15s ease;
 }
 
-.picker-list li:hover {
+.picker-list li.picker-group {
+  cursor: default;
+  padding: 12px 8px 4px;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.picker-list li.picker-group:hover {
+  background: none;
+}
+
+.picker-list li:not(.picker-group):hover {
   background: var(--accent-bg);
 }
 
@@ -1423,6 +1537,17 @@
 }
 .compare-better-a::after,
 .compare-better-b::after {
+  content: " \2713";
+  font-size: 0.85em;
+}
+
+/* A cell with two lines puts the tick after its first line, so the tick does not add a line of its own. */
+.compare-stat-value.stat-stacked::after {
+  content: none;
+}
+
+.compare-better-a.stat-stacked .stat-main::after,
+.compare-better-b.stat-stacked .stat-main::after {
   content: " \2713";
   font-size: 0.85em;
 }

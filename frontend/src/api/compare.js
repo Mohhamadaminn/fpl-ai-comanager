@@ -30,7 +30,7 @@ export async function getSquadInsights(team, lang = "en") {
   return data;
 }
 
-export async function getSquadExpectedPoints(team) {
-  const { data } = await apiClient.post("/squad-xp/", { team });
+export async function getSquadExpectedPoints(team, lang = "en") {
+  const { data } = await apiClient.post("/squad-xp/", { team, lang });
   return data;
 }

@@ -1,14 +1,50 @@
 import { useState } from "react";
 import { scrollToId } from "../utils/scroll";
 import { TELEGRAM_BOT_URL } from "../config/links";
+import { useI18n } from "../i18n";
+
+// Language names are written in their own language and never translated.
+const LANG_OPTIONS = [
+  { code: "fa", label: "فارسی" },
+  { code: "en", label: "English" },
+];
+
+function LanguageToggle() {
+  const { lang, setLang, t } = useI18n();
+  const index = LANG_OPTIONS.findIndex((o) => o.code === lang);
+
+  return (
+    // Always drawn left-to-right (فارسی | English) so the control never jumps when the page direction flips.
+    <div className="lang-toggle" role="group" aria-label={t("lang.label")} dir="ltr" data-active={index}>
+      <span className="lang-toggle-thumb" aria-hidden="true" />
+      {LANG_OPTIONS.map((option) => (
+        <button
+          key={option.code}
+          type="button"
+          lang={option.code}
+          className={option.code === lang ? "active" : ""}
+          aria-pressed={option.code === lang}
+          onClick={() => setLang(option.code)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 function Header() {
   const [menuOpen, setMenuOpen] = useState(false);
+  const { t } = useI18n();
 
   const handleNavClick = (id) => {
     setMenuOpen(false);
     scrollToId(id);
   };
+
+  const item = (id, label) => (
+    <button onClick={() => handleNavClick(id)}>{label}</button>
+  );
 
   return (
     <header className="site-header">
@@ -18,24 +54,28 @@ function Header() {
         </button>
 
         <nav className={`site-nav ${menuOpen ? "open" : ""}`}>
-          <button onClick={() => handleNavClick("top")}>Home</button>
-          <button onClick={() => handleNavClick("compare")}>Player Comparison</button>
-          <button onClick={() => handleNavClick("squad-check")}>Squad Check</button>
+          {item("top", t("nav.home"))}
+          {item("compare", t("nav.compare"))}
+          {item("squad-check", t("nav.squad"))}
           {/* Hidden while the Telegram bot is disabled; shows again once TELEGRAM_BOT_URL is set. */}
           {TELEGRAM_BOT_URL && (
-            <button onClick={() => handleNavClick("telegram")}>Telegram Bot</button>
+            <button onClick={() => handleNavClick("telegram")}>{t("nav.telegram")}</button>
           )}
         </nav>
 
-        <button
-          className="site-nav-toggle"
-          aria-label="Toggle menu"
-          onClick={() => setMenuOpen((v) => !v)}
-        >
-          <span />
-          <span />
-          <span />
-        </button>
+        <div className="site-header-tools">
+          <LanguageToggle />
+          <button
+            className={`site-nav-toggle ${menuOpen ? "open" : ""}`}
+            aria-label={t("nav.toggle")}
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+          >
+            <span />
+            <span />
+            <span />
+          </button>
+        </div>
       </div>
     </header>
   );

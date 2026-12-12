@@ -11,6 +11,7 @@ from django.db.models import Sum
 from redis.exceptions import LockError
 
 from .fpl_http import FPL_WEB_TIMEOUT, fpl_session
+from .i18n import LocalizedError, join_and, tr
 from .llm import is_llm_outage, llm_allowed, llm_record_failure, make_groq_client
 from .models import Gameweek, Player, PlayerGameweekStat, Fixture
 from .compare_engine import (
@@ -157,26 +158,38 @@ _EMPTY = {"minutes": 0.0, "points": 0.0, "xgi": 0.0, "xgc": 0.0, "dc": 0.0,
 
 
 
-def _percentile_phrase(pct, plural):
+def _plural(position, lang="en"):
+    key = f"plural_{position}"
+    return tr(key if position in POSITION_PLURAL else "plural_default", lang)
+
+
+def _singular(position, lang="en"):
+    key = f"singular_{position}"
+    return tr(key if position in POSITION_SINGULAR else "singular_default", lang)
+
+
+def _percentile_phrase(pct, plural, lang="en"):
     """Percentile (0-100, 50 = average) in plain words. Wording is fixed by code, never by the LLM."""
     if pct >= 67:
-        return f"among the top third of {plural}"
-    if pct >= 55:
-        return f"above the average for {plural}"
-    if pct <= 33:
-        return f"among the bottom third of {plural}"
-    if pct <= 45:
-        return f"below the average for {plural}"
-    return f"around the average for {plural}"
+        key = "pct_top"
+    elif pct >= 55:
+        key = "pct_above"
+    elif pct <= 33:
+        key = "pct_bottom"
+    elif pct <= 45:
+        key = "pct_below"
+    else:
+        key = "pct_around"
+    return tr(key, lang, plural=plural)
 
 
-def _points_note(actual_pct, singular):
+def _points_note(actual_pct, singular, lang="en"):
     """Short comparison of his points with his position, for the move-on text."""
     if actual_pct > 55:
-        return f", above average for a {singular}"
+        return tr("points_note_above", lang, singular=singular)
     if actual_pct >= 45:
-        return f", about average for a {singular}"
-    return f", below average for a {singular}"
+        return tr("points_note_about", lang, singular=singular)
+    return tr("points_note_below", lang, singular=singular)
 
 
 def _numbers(text):
@@ -218,7 +231,7 @@ def _fetch_squad(team_id, gameweek_fpl_id):
     missing_key = f"squad:missing:{team_id}:{gameweek_fpl_id}"
     try:
         if redis_client.get(missing_key):
-            raise ValueError("Team not found. Check the link or ID.")
+            raise LocalizedError("err_team_not_found")
     except ValueError:
         raise
     except Exception:
@@ -233,10 +246,10 @@ def _fetch_squad(team_id, gameweek_fpl_id):
                 redis_client.set(missing_key, 1, ex=MISSING_TEAM_TTL)
             except Exception:
                 logger.warning("Missing-team cache write failed", exc_info=True)
-            raise ValueError("Team not found. Check the link or ID.")
-        raise ValueError("The FPL service returned an error. Try again in a moment.")
+            raise LocalizedError("err_team_not_found")
+        raise LocalizedError("err_fpl_error")
     except requests.RequestException:
-        raise ValueError("Could not reach the FPL service. Try again in a moment.")
+        raise LocalizedError("err_fpl_unreachable")
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +363,7 @@ def _fetch_and_cache_squad(team_id, target, cache_key):
         except ValueError as exc:
             error = exc
     if state is None:
-        raise error or ValueError("No finished gameweek yet.")
+        raise error or LocalizedError("err_no_finished_gameweek")
 
     transfers = _pending_transfers(team_id, picks_gw.fpl_id)
     slots = _apply_transfers(state["positions"], transfers)
@@ -402,7 +415,7 @@ def _build_population(position, window_ids):
     if len(pool) < 8:
         pool = {pid: a for pid, a in agg.items() if a["minutes"] > 0}
     if not pool:
-        raise ValueError("Not enough finished-gameweek data yet.")
+        raise LocalizedError("err_squad_not_enough_data")
 
     metrics, medians = {}, {}
     for key in _needed_keys(position):
@@ -826,7 +839,7 @@ def _transfer_ranks(pool):
     return {c["id"]: sum(1 for v in values if v < c.get("transfers_in", 0)) / len(values) for c in pool}
 
 
-def _pick_replacements(out_player, out_score, squad_players, pool, bank=None, limit=None, kind=None):
+def _pick_replacements(out_player, out_score, squad_players, pool, bank=None, limit=None, kind=None, lang="en"):
     """Up to `limit` candidates, best first. Never more expensive than the outgoing player's price plus the
     bank, never already owned, never a fourth player from one club.
 
@@ -870,7 +883,7 @@ def _pick_replacements(out_player, out_score, squad_players, pool, bank=None, li
                   if g), eligible)
 
     def tier_of(c):
-        return TIER_LABELS["best" if is_best(c) else "good" if is_good(c) else "backup"]
+        return tr("tier_" + ("best" if is_best(c) else "good" if is_good(c) else "backup"), lang)
 
     def rank_key(c):
         penalty = REPLACEMENT_PRICE_PENALTY * max(0.0, c["price"] - out_price)
@@ -890,7 +903,7 @@ def _pick_replacements(out_player, out_score, squad_players, pool, bank=None, li
         {
             "id": c["id"], "name": c["name"], "team": c["team"], "position": c["position"],
             "price": c["price"], "code": c["code"], "photo_url": c["photo_url"],
-            "next_fixtures": _format_fixtures(c["fixtures"]),
+            "next_fixtures": _format_fixtures(c["fixtures"], lang),
             "recent_points": c["recent_points"], "games": c["games"],
             "price_diff": round(c["price"] - out_price, 1),   # negative = cheaper than the outgoing player
             "ownership": c.get("ownership"),
@@ -901,55 +914,19 @@ def _pick_replacements(out_player, out_score, squad_players, pool, bank=None, li
     ]
 
 
-def _suggest_replacements(ev, squad_players, gameweek, window_ids, env, bank=None, kind=None):
+def _suggest_replacements(ev, squad_players, gameweek, window_ids, env, bank=None, kind=None, lang="en"):
     position = ev["player"].position
     if not ev.get("engine") or not env["engine_pop"].get(position):
         return []
     pool = _replacement_pool(position, gameweek, window_ids, env)
-    return _pick_replacements(ev["player"], ev["engine"]["score"], squad_players, pool, bank, kind=kind)
+    return _pick_replacements(ev["player"], ev["engine"]["score"], squad_players, pool, bank, kind=kind, lang=lang)
 
 
 
 # ---------------------------------------------------------------------------
 # Reason text: deterministic template first, optional LLM rewording on top
 # ---------------------------------------------------------------------------
-TEMPLATES = {
-    ("another_chance", "attack"): (
-        "{name} has created {xgi:.1f} xGI over the last {n} gameweeks ({ga} goals and assists) "
-        "but returned just {pts} points. His chance creation ranks {under_label}, while his points "
-        "rank {pts_label}, so the returns are likely to follow."
-    ),
-    ("another_chance", "defence"): (
-        "{name} has been solid at the back, conceding only {xgc:.1f} xGC over the last {n} gameweeks, "
-        "yet has just {cs} clean sheets and {pts} points. His defensive numbers rank {under_label}, "
-        "so the points should catch up."
-    ),
-    ("another_chance", "mild_attack"): (
-        "{name} has {xgi:.1f} xGI over the last {n} gameweeks ({ga} goals and assists) for {pts} points. "
-        "His numbers are a little better than his points, so a small bounce back is possible."
-    ),
-    ("another_chance", "mild_defence"): (
-        "{name} has conceded only {xgc:.1f} xGC over the last {n} gameweeks, with {cs} clean sheets and "
-        "{pts} points. His defensive numbers are slightly better than his points, so a small bounce back is possible."
-    ),
-    ("move_on", "watch"): (
-        "{name} has {recent_pts} points in his last {games} games ({ppg:.1f} a game{points_note}). "
-        "Nothing alarming yet, but his outlook is the weakest in your starting XI, so keep an eye on him."
-    ),
-    ("move_on", "unavailable"): "{name} is not available ({news}). Consider a replacement.",
-    ("move_on", "minutes"): (
-        "{name} is averaging only {mpg:.0f} minutes per gameweek lately, "
-        "so the points are unlikely to come."
-    ),
-    ("move_on", "slump"): (
-        "{name} has returned just {recent_pts} points in his last {games} games "
-        "({ppg:.1f} a game, against {earlier_ppg:.1f} a game earlier in the season).{slump_fixtures}"
-    ),
-    ("move_on", "outlook"): (
-        "{name} has {recent_pts} points in his last {games} games ({ppg:.1f} a game{points_note}). "
-        "The case for moving on: {drivers}."
-    ),
-}
+# The reason sentences live in web_text.py (tpl_<card>_<kind>, English and Persian).
 
 SQUAD_REASON_SCHEMA = {
     "name": "fpl_squad_reason",
@@ -971,39 +948,40 @@ SQUAD_REASON_SCHEMA = {
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?")
 
 
-def _format_fixtures(fixtures):
-    return ", ".join(f"{f['opponent']} {'home' if f['home'] else 'away'}" for f in fixtures)
+def _format_fixtures(fixtures, lang="en"):
+    return tr("fixture_sep", lang).join(
+        tr("fixture_home" if f["home"] else "fixture_away", lang, opponent=f["opponent"]) for f in fixtures
+    )
 
 
-def _slump_fixtures_text(ev):
+def _slump_fixtures_text(ev, lang="en"):
     """One sentence about the upcoming fixtures, worded by how the engine rates them."""
     fixtures = ev["fixture"]["fixtures"]
     if not fixtures:
         return ""
     score = ev["engine"]["breakdown"]["fixtures_fdr"]["score"]
-    listing = _format_fixtures(fixtures)
+    listing = _format_fixtures(fixtures, lang)
     if score >= FIXTURE_GOOD_MIN:
-        return f" That is despite a favourable run of fixtures ({listing})."
+        return tr("slump_fx_good", lang, listing=listing)
     if score <= FIXTURE_TOUGH_MAX:
-        return f" The next fixtures ({listing}) are tough, so a quick turnaround is unlikely."
-    return f" His next fixtures are {listing}."
+        return tr("slump_fx_tough", lang, listing=listing)
+    return tr("slump_fx_neutral", lang, listing=listing)
 
 
-def _underlying_sentence(ev, window_len):
+def _underlying_sentence(ev, window_len, lang="en"):
     """The xGI / xGC reason with the real number and an honest ranking. None when the window numbers
     do not show a clearly below-average level (then the reason is left out instead of guessed)."""
     pct = ev["underlying"]
     if pct > DRIVER_MAX_SCORE:
         return None
     player, t = ev["player"], ev["totals"]
-    plural = POSITION_PLURAL.get(player.position, "players")
-    phrase = _percentile_phrase(pct, plural)
+    phrase = _percentile_phrase(pct, _plural(player.position, lang), lang)
     if player.position in ("MID", "FWD"):
-        return f"his {t['xgi']:.1f} xGI over the last {window_len} gameweeks ranks {phrase}"
-    return f"his defensive numbers ({t['xgc']:.1f} xGC in the last {window_len} gameweeks) rank {phrase}"
+        return tr("drv_xgi", lang, xgi=t["xgi"], n=window_len, phrase=phrase)
+    return tr("drv_xgc", lang, xgc=t["xgc"], n=window_len, phrase=phrase)
 
 
-def _drivers(ev, window_len, limit=2, skip_form=False):
+def _drivers(ev, window_len, limit=2, skip_form=False, lang="en"):
     """Plain-English reasons (the axes that pull the engine score down most): no jargon, no raw scores."""
     player = ev["player"]
     rows = []
@@ -1024,26 +1002,26 @@ def _drivers(ev, window_len, limit=2, skip_form=False):
                 continue
             games = b.get("games") or 0
             parts.append(
-                f"he has only {b['recent_points']} points in his last {games} games"
-                if games else "his recent form is poor"
+                tr("drv_form_points", lang, points=b["recent_points"], games=games)
+                if games else tr("drv_form_poor", lang)
             )
         elif key == "fixtures_fdr":
             fixtures = ev["fixture"]["fixtures"]
             parts.append(
-                f"a tough run of fixtures is coming up ({_format_fixtures(fixtures)})"
-                if fixtures else "he has no fixture in the coming gameweeks"
+                tr("drv_fixtures", lang, listing=_format_fixtures(fixtures, lang))
+                if fixtures else tr("drv_no_fixture", lang)
             )
         elif key == "team_strength":
-            parts.append(f"{player.team.short_name} have been out of form as a team")
+            parts.append(tr("drv_team", lang, team=player.team.short_name))
         elif not underlying_done:  # xGI / xGC / DC / BPS axes all say the same thing to a fan
-            sentence = _underlying_sentence(ev, window_len)
+            sentence = _underlying_sentence(ev, window_len, lang)
             if sentence:
                 underlying_done = True
                 parts.append(sentence)
-    return " and ".join(parts) or "his outlook for the next few gameweeks is below average"
+    return join_and(parts, lang) or tr("drv_default", lang)
 
 
-def _facts(ev, window_len):
+def _facts(ev, window_len, lang="en"):
     t = ev["totals"]
     player = ev["player"]
     facts = {
@@ -1055,14 +1033,14 @@ def _facts(ev, window_len):
         "cs": int(t["cs"]),
         "pts": int(t["points"]),
         "mpg": ev["mpg"],
-        "news": player.news or "injured or suspended",
+        "news": player.news or tr("news_default", lang),
     }
 
-    plural = POSITION_PLURAL.get(player.position, "players")
+    plural = _plural(player.position, lang)
     facts.update(
-        under_label=_percentile_phrase(ev["underlying"], plural),
-        pts_label=_percentile_phrase(ev["actual"], plural),
-        points_note=_points_note(ev["actual"], POSITION_SINGULAR.get(player.position, "player")),
+        under_label=_percentile_phrase(ev["underlying"], plural, lang),
+        pts_label=_percentile_phrase(ev["actual"], plural, lang),
+        points_note=_points_note(ev["actual"], _singular(player.position, lang), lang),
     )
 
     if ev.get("engine"):
@@ -1072,19 +1050,19 @@ def _facts(ev, window_len):
             recent_pts=int(form["recent_points"]),
             ppg=form["recent_points_per_game"],
             earlier_ppg=ev["earlier"]["ppg"] if ev.get("earlier") else 0.0,
-            slump_fixtures=_slump_fixtures_text(ev),
-            drivers=_drivers(ev, window_len, skip_form=True),
+            slump_fixtures=_slump_fixtures_text(ev, lang),
+            drivers=_drivers(ev, window_len, skip_form=True, lang=lang),
         )
     return facts
 
 
-def _template_reason(title_key, kind, ev, window_len):
+def _template_reason(title_key, kind, ev, window_len, lang="en"):
     if title_key == "another_chance":
         side = "attack" if ev["player"].position in ("MID", "FWD") else "defence"
         key = (title_key, f"mild_{side}" if kind == "mild" else side)
     else:
         key = (title_key, kind)
-    return TEMPLATES[key].format(**_facts(ev, window_len))
+    return tr("tpl_" + "_".join(key), lang, **_facts(ev, window_len, lang))
 
 
 # Fast-failing client for the optional polish above (the shared `client` keeps the longer limits).
@@ -1165,12 +1143,12 @@ def _insight(title_key, kind, ev, window_ids, lang, replacement=None, replacemen
     player = ev["player"]
     n = len(window_ids)
     if reason is None:
-        reason = _rewrite_reason(_template_reason(title_key, kind, ev, n), lang)
+        reason = _rewrite_reason(_template_reason(title_key, kind, ev, n, lang), lang)
     reason = sanitize_markdown(_substitute_player_placeholders(reason, {player.id: player.web_name}))
     t = ev["totals"]
     return {
         "type": title_key,
-        "title": TITLES[title_key],
+        "title": tr(f"title_{title_key}", lang),
         "kind": kind,
         "strength": strength,       # strong / moderate / mild: which rule tier found this player
         "player": {
@@ -1196,7 +1174,7 @@ def _insight(title_key, kind, ev, window_ids, lang, replacement=None, replacemen
             "underlying_percentile": ev["underlying"],
             "points_percentile": ev["actual"],
             "price_percentile": ev["price_pct"],
-            "next_fixtures": _format_fixtures(ev["fixture"]["fixtures"]),
+            "next_fixtures": _format_fixtures(ev["fixture"]["fixtures"], lang),
             "hard_fixture": ev["fixture"]["hard"],
         },
         "replacement": replacement,  # best swap (move_on only); a move-on card always has one
@@ -1210,10 +1188,10 @@ def _insight(title_key, kind, ev, window_ids, lang, replacement=None, replacemen
 def _target_and_window():
     gameweek = _target_gameweek()
     if not gameweek:
-        raise ValueError("No active gameweek found.")
+        raise LocalizedError("err_no_gameweek")
     window_ids = _recent_window_ids(gameweek, WINDOW_MAX)
     if len(window_ids) < WINDOW_MIN:
-        raise ValueError(f"Not enough finished gameweeks yet (need at least {WINDOW_MIN}).")
+        raise LocalizedError("err_not_enough_gameweeks", n=WINDOW_MIN)
     return gameweek, window_ids
 
 
@@ -1226,7 +1204,7 @@ def _load_players(slots):
 def get_squad_insights(team_input, lang="en"):
     team_id = parse_team_id(team_input)
     if team_id is None:
-        raise ValueError("Could not find a team ID in that link.")
+        raise LocalizedError("err_no_team_id")
 
     gameweek, window_ids = _target_and_window()
     slots, picks_name, pending, bank = _load_squad(team_id, gameweek)
@@ -1250,7 +1228,7 @@ def get_squad_insights(team_input, lang="en"):
     options = []
     if move_on:
         options = _suggest_replacements(
-            move_on[0], squad_players, gameweek, window_ids, env, bank, kind=move_on[1]
+            move_on[0], squad_players, gameweek, window_ids, env, bank, kind=move_on[1], lang=lang
         )
         if not options:
             logger.warning("No replacement found for %s (%s); skipping the move-on card",
@@ -1263,9 +1241,9 @@ def get_squad_insights(team_input, lang="en"):
     chance_kind = chance and ("mild" if chance[1] == "mild" else "underperforming")
     bases = []
     if chance:
-        bases.append(_template_reason("another_chance", chance_kind, chance[0], n))
+        bases.append(_template_reason("another_chance", chance_kind, chance[0], n, lang))
     if move_on:
-        bases.append(_template_reason("move_on", move_on[1], move_on[0], n))
+        bases.append(_template_reason("move_on", move_on[1], move_on[0], n, lang))
     if len(bases) > 1:
         with ThreadPoolExecutor(max_workers=len(bases)) as pool:
             reasons = list(pool.map(lambda b: _rewrite_reason(b, lang), bases))

@@ -1,0 +1,214 @@
+/*
+ * Persian (RTL) adjustments. Everything here is scoped to [dir="rtl"], so English (LTR) is untouched.
+ * App.css uses a few physical properties (left/right); only those that must flip are overridden here.
+ */
+
+/* Arabic-script glyphs: Inter and Russo One have none, so Vazirmatn is added as the fallback font.
+   English text keeps using its own fonts. */
+:root {
+  --sans: 'Inter Variable', 'Vazirmatn Variable', system-ui, 'Segoe UI', Roboto, sans-serif;
+  --heading: 'Russo One', 'Inter Variable', 'Vazirmatn Variable', system-ui, sans-serif;
+}
+
+:root[dir="rtl"] {
+  --sans: 'Vazirmatn Variable', 'Inter Variable', system-ui, 'Segoe UI', Tahoma, sans-serif;
+  /* Lalezar: a chunky Persian display face, the closest match to the Russo One headings of the English page. */
+  --display: 'Lalezar', 'Vazirmatn Variable', system-ui, sans-serif;
+  --heading: var(--display);
+}
+
+/* Letter spacing breaks the joining of Arabic-script letters. Uppercase has no meaning there either. */
+[dir="rtl"] *,
+[dir="rtl"] *::before,
+[dir="rtl"] *::after {
+  letter-spacing: normal !important;
+  text-transform: none !important;
+}
+
+/* Buttons and inputs do not inherit the page font by default. */
+[dir="rtl"] button,
+[dir="rtl"] input {
+  font-family: inherit;
+}
+
+/* Lalezar has one weight (already bold): never ask for more, or the browser would smear it. */
+[dir="rtl"] h1,
+[dir="rtl"] h2,
+[dir="rtl"] h3 {
+  font-weight: 400;
+  line-height: 1.45;
+}
+
+[dir="rtl"] h1 { font-size: 54px; }
+[dir="rtl"] h2 { font-size: 34px; }
+[dir="rtl"] h3 { font-size: 1.2em; }
+@media (max-width: 1024px) {
+  [dir="rtl"] h1 { font-size: 38px; }
+  [dir="rtl"] h2 { font-size: 27px; }
+}
+
+/* Display type for the short, punchy bits: nav, buttons, labels, scores. */
+[dir="rtl"] .site-nav button,
+[dir="rtl"] .hero-cta,
+[dir="rtl"] .compare-button,
+[dir="rtl"] .hero-eyebrow,
+[dir="rtl"] .compare-eyebrow,
+[dir="rtl"] .disclaimer-eyebrow,
+[dir="rtl"] .winner-badge,
+[dir="rtl"] .compare-score-value,
+[dir="rtl"] .compare-verdict-label,
+[dir="rtl"] .squad-card-title,
+[dir="rtl"] .squad-strength,
+[dir="rtl"] .picker-tab,
+[dir="rtl"] .cap-label,
+[dir="rtl"] .bench-title {
+  font-family: var(--display);
+  font-weight: 400;
+}
+
+[dir="rtl"] .site-nav button { font-size: 16px; padding-top: 5px; padding-bottom: 7px; }
+[dir="rtl"] .hero-cta,
+[dir="rtl"] .compare-button { font-size: 1.1em; }
+
+/* The big headline gets the logo colours. */
+[dir="rtl"] .hero-content h1 {
+  background: linear-gradient(100deg, var(--text-h) 30%, var(--accent) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Language switch: Persian label in Persian type, English label in the English UI font. */
+.lang-toggle button[lang="fa"] { font-family: 'Vazirmatn Variable', var(--sans); }
+.lang-toggle button[lang="en"] { font-family: 'Inter Variable', system-ui, sans-serif; }
+
+[dir="rtl"] body {
+  line-height: 1.7;
+}
+
+/* Language switcher */
+.lang-switch {
+  font-weight: 600;
+}
+
+/* ---- Header (mobile menu) ---- */
+@media (max-width: 720px) {
+  [dir="rtl"] .site-nav button {
+    text-align: right;
+  }
+}
+
+/* ---- Hero ---- */
+[dir="rtl"] .hero-content {
+  text-align: right;
+}
+
+[dir="rtl"] .hero-note {
+  border-left: 0;
+  border-right: 3px solid var(--amber);
+  border-radius: 8px 0 0 8px;
+}
+
+@media (max-width: 860px) {
+  [dir="rtl"] .hero-content {
+    text-align: center;
+  }
+  [dir="rtl"] .hero-note {
+    text-align: right;
+  }
+}
+
+/* ---- Pickers and selects ---- */
+[dir="rtl"] .player-select,
+[dir="rtl"] .player-select-trigger {
+  text-align: right;
+}
+
+[dir="rtl"] .cs-menu {
+  left: auto;
+  right: 0;
+}
+
+/* ---- Comparison ----
+   Player A is always on the left and Player B on the right, in both languages: the colours, the radar
+   legend, the cards and the stat table then agree with each other. Only the text inside is RTL. */
+[dir="rtl"] .compare-selectors,
+[dir="rtl"] .compare-cards,
+[dir="rtl"] .compare-stat-table .compare-stat-row {
+  direction: ltr;
+}
+
+[dir="rtl"] .player-select,
+[dir="rtl"] .compare-card,
+[dir="rtl"] .compare-stat-value,
+[dir="rtl"] .compare-stat-label {
+  direction: rtl;
+}
+
+[dir="rtl"] .compare-card-notes,
+[dir="rtl"] .compare-verdict {
+  text-align: right;
+}
+
+[dir="rtl"] .compare-card-note,
+[dir="rtl"] .compare-caution {
+  border-left-width: 1px;
+  border-right-width: 3px;
+}
+
+[dir="rtl"] .compare-glossary dl,
+[dir="rtl"] .compare-glossary {
+  text-align: right;
+}
+
+/* The radar stays left-to-right (see ComparisonRadar), its caption follows the page. */
+[dir="rtl"] .radar-caption {
+  text-align: center;
+}
+
+/* ---- Disclaimer ---- */
+[dir="rtl"] .disclaimer-points {
+  text-align: right;
+}
+
+/* ---- Squad check ---- */
+[dir="rtl"] .squad-card {
+  text-align: right;
+}
+
+[dir="rtl"] .squad-card-title {
+  left: auto;
+  right: 24px;
+}
+
+[dir="rtl"] .squad-strength {
+  right: auto;
+  left: 24px;
+}
+
+[dir="rtl"] .replacement-modal-note {
+  border-left: 0;
+  border-right: 3px solid var(--accent);
+  border-radius: 8px 0 0 8px;
+}
+
+/* ---- Outlook (squad xP) ---- */
+[dir="rtl"] .squad-xp {
+  text-align: right;
+}
+
+/* The pitch is a picture of a football pitch: its internals keep their own layout in both languages. */
+[dir="rtl"] .pitch {
+  direction: ltr;
+}
+
+[dir="rtl"] .pitch .pp-plate,
+[dir="rtl"] .pitch .pp-verdict,
+[dir="rtl"] .pitch .bench-title {
+  direction: rtl;
+}
+
+@media (max-width: 720px) {
+  [dir="rtl"] .compare-stat-value.left { padding-right: 10px; }
+  [dir="rtl"] .compare-stat-value.right { padding-left: 10px; }
+}

@@ -34,3 +34,4 @@ class SquadInsightsRequestSerializer(serializers.Serializer):
 
 class SquadExpectedPointsRequestSerializer(serializers.Serializer):
     team = serializers.CharField(max_length=200)  # official FPL link or plain team id
+    lang = serializers.ChoiceField(choices=["en", "fa"], default="en")

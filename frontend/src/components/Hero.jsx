@@ -1,28 +1,29 @@
 import { scrollToId } from "../utils/scroll";
+import { useI18n } from "../i18n";
 
 function Hero() {
+  const { t } = useI18n();
   return (
     <section className="hero" id="top">
       <div className="hero-inner">
         <div className="hero-content">
-          <span className="hero-eyebrow">AI-Powered FPL Analytics</span>
+          <span className="hero-eyebrow">{t("hero.eyebrow")}</span>
 
-          <h1>Make Smarter FPL Decisions.</h1>
+          <h1>{t("hero.title")}</h1>
 
           <p>
-            Compare players. Analyze the numbers. Find your next winning pick.
+            {t("hero.lead")}
           </p>
 
           <button
             className="hero-cta"
             onClick={() => scrollToId("compare")}
           >
-            Compare Players
+            {t("hero.cta")}
           </button>
 
           <div className="hero-note">
-            <strong>A helper, not a decision-maker.</strong> PuckFPL gives you stats to see
-            more clearly. Every pick is still yours.
+            <strong>{t("hero.noteStrong")}</strong> {t("hero.note")}
           </div>
         </div>
 

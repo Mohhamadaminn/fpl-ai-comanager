@@ -53,6 +53,7 @@ from .compare_engine import (
     _target_gameweek,
     _team_ratings,
 )
+from .i18n import LocalizedError, tr
 from .models import Fixture, Player, PlayerGameweekStat, Team
 from .services import ASSIST_POINTS, CLEAN_SHEET_POINTS, DC_POINTS, DC_THRESHOLD, GOAL_POINTS
 
@@ -213,12 +214,12 @@ def build_team_model(matches):
     Every match is first divided by what a typical home (or away) side scores / concedes, so a team that
     happened to play more home games is not rated higher for it."""
     if not matches:
-        raise ValueError("Not enough finished matches yet to estimate expected points.")
+        raise LocalizedError("err_xp_not_enough_matches")
 
     mu_home = _mean(m["gf"] for m in matches if m["home"])
     mu_away = _mean(m["gf"] for m in matches if not m["home"])
     if mu_home <= 0 or mu_away <= 0:
-        raise ValueError("Not enough goals scored yet to estimate expected points.")
+        raise LocalizedError("err_xp_not_enough_goals")
 
     def blend(m, goals_key, xg_key):
         xg = m[xg_key]
@@ -640,28 +641,23 @@ SAFE_MIN_SCORE = 50                      # "Safe": average or better AND almost 
 SAFE_MIN_PLAY = 0.9
 ROTATION_MAX_PLAY, UNLIKELY_MAX_PLAY = 0.6, 0.3
 
-VERDICT_NOTES = {
-    "Standout": "One of the strongest options in his position right now.",
-    "Promising": "A good outlook for the week.",
-    "Safe": "Plays almost every week and should bring steady points.",
-    "Steady": "Fine to start, but nothing special is expected.",
-    "Quiet": "Not expected to score much this week.",
-    "Rotation risk": "He may not start this week.",
-    "Unlikely to play": "He is unlikely to play this week.",
-    "No game": "Blank gameweek: his team has no match.",
+# Word and note per verdict. The logic below works on the English labels; the text shown to the person is
+# looked up in the catalog (web_text.py) at the very end, so the language never changes a decision.
+VERDICT_KEYS = {
+    "Standout": "standout", "Promising": "promising", "Safe": "safe", "Steady": "steady", "Quiet": "quiet",
+    "Rotation risk": "rotation", "Unlikely to play": "unlikely", "No game": "no_game",
+    "Out": "out", "Doubt": "doubt",
 }
+VERDICT_NOTES = {label: tr(f"vn_{VERDICT_KEYS[label]}") for label in (
+    "Standout", "Promising", "Safe", "Steady", "Quiet", "Rotation risk", "Unlikely to play", "No game")}
 MIN_FORM_FOR_PRAISE = 60                 # engine form rating (50 = average): below it he is never praised (Steady at best)
-FLAG_NOTES = {                           # why the Squad Check "move on" rules flag him (kind -> note)
-    "slump": "His recent games have been well below his usual level.",
-    "outlook": "His overall outlook is below average right now.",
-    "minutes": "He is losing minutes.",
-}
-FORM_NOTE = "Decent numbers overall, but his recent form is only modest."
-TOP_TEAM_NOTE = "Faces one of the strongest teams, so don't expect much."
+FLAG_NOTES = {kind: tr(f"flag_{kind}") for kind in ("slump", "outlook", "minutes")}   # why "move on" flags him
+FORM_NOTE = tr("form_note")
+TOP_TEAM_NOTE = tr("top_team_note")
 ORDER = ("Quiet", "Steady", "Safe", "Promising", "Standout")
 
 
-def player_verdict(entry, engine_score=None, flag=None, form=None):
+def player_verdict(entry, engine_score=None, flag=None, form=None, lang="en"):
     """{"label", "tone", "note"}: a word for how the week looks for this player, no numbers.
 
     1. Availability and minutes first (out, doubt, blank, rotation).
@@ -670,17 +666,21 @@ def player_verdict(entry, engine_score=None, flag=None, form=None):
     4. Caps: if the Squad Check 'Time to move on' rules flag him (`flag` = slump / outlook / minutes) he is
        Quiet; a single match against a top-5 team means at most Steady, unless he is a premium attacker
        (see prime_index) or it is a double gameweek."""
+    def result(label, tone, note):
+        # decisions above use the English labels; only the text handed back is translated
+        return {"label": tr(f"v_{VERDICT_KEYS[label]}", lang), "tone": tone, "note": note}
+
     status, chance = entry["status"], entry.get("chance_of_playing_next_round")
     if status in ("i", "s", "u", "n"):
-        return {"label": "Out", "tone": "bad", "note": entry.get("news") or "He is not available."}
+        return result("Out", "bad", entry.get("news") or tr("vn_not_available", lang))
     if status == "d" or (chance is not None and chance < 100):
-        return {"label": "Doubt", "tone": "warn", "note": entry.get("news") or "His availability is in doubt."}
+        return result("Doubt", "warn", entry.get("news") or tr("vn_in_doubt", lang))
     if not entry["fixtures"]:
-        return {"label": "No game", "tone": "muted", "note": VERDICT_NOTES["No game"]}
+        return result("No game", "muted", tr("vn_no_game", lang))
     if entry["p_play"] < UNLIKELY_MAX_PLAY:
-        return {"label": "Unlikely to play", "tone": "warn", "note": VERDICT_NOTES["Unlikely to play"]}
+        return result("Unlikely to play", "warn", tr("vn_unlikely", lang))
     if entry["p_play"] < ROTATION_MAX_PLAY:
-        return {"label": "Rotation risk", "tone": "warn", "note": VERDICT_NOTES["Rotation risk"]}
+        return result("Rotation risk", "warn", tr("vn_rotation", lang))
 
     if engine_score is None:
         label = "Steady"
@@ -695,17 +695,17 @@ def player_verdict(entry, engine_score=None, flag=None, form=None):
     else:
         label = "Steady"
 
-    note = VERDICT_NOTES[label]
+    note = tr(f"vn_{VERDICT_KEYS[label]}", lang)
     if form is not None and form < MIN_FORM_FOR_PRAISE and ORDER.index(label) > ORDER.index("Steady"):
-        label, note = "Steady", FORM_NOTE
+        label, note = "Steady", tr("form_note", lang)
     if flag:
-        label, note = "Quiet", FLAG_NOTES.get(flag, VERDICT_NOTES["Quiet"])
+        label, note = "Quiet", tr(f"flag_{flag}" if flag in FLAG_NOTES else "vn_quiet", lang)
     elif entry.get("faces_top_team") and entry.get("prime", 0.0) < PRIME_LABEL_AT and ORDER.index(label) > ORDER.index("Steady"):
-        label, note = "Steady", TOP_TEAM_NOTE
+        label, note = "Steady", tr("top_team_note", lang)
     if len(entry["fixtures"]) > 1:
-        note += " Double gameweek."
+        note += tr("double_gameweek_suffix", lang)
     tone = {"Standout": "great", "Promising": "good", "Safe": "safe", "Steady": "neutral", "Quiet": "low"}[label]
-    return {"label": label, "tone": tone, "note": note}
+    return result(label, tone, note)
 
 
 # ---------------------------------------------------------------------------
@@ -877,21 +877,21 @@ def captain_alternatives(starters, captain, limit=2):
     return [e for e in ranked_captains(starters, limit + 1) if captain is None or e["id"] != captain["id"]][:limit]
 
 
-def captain_reasons(captain, starters):
+def captain_reasons(captain, starters, lang="en"):
     """Plain-language reasons built from the numbers, e.g. 'Home vs BOU'. No LLM."""
     reasons = []
     fixtures = captain["fixtures"]
     if len(fixtures) > 1:
-        reasons.append("Double gameweek")
+        reasons.append(tr("cap_double", lang))
     for f in fixtures:
-        reasons.append(f"{'Home vs' if f['home'] else 'Away at'} {f['opponent']}")
+        reasons.append(tr("cap_home" if f["home"] else "cap_away", lang, opponent=f["opponent"]))
     known = [f["fdr"] for f in fixtures if f["fdr"] is not None]
     if known and min(known) <= EASY_FDR:
-        reasons.append("Easy fixture")
+        reasons.append(tr("cap_easy", lang))
     if captain.get("premium"):
-        reasons.append("Premium player")
+        reasons.append(tr("cap_premium", lang))
     if captain["p_play"] >= 0.9:
-        reasons.append("Almost certain to play")
+        reasons.append(tr("cap_sure", lang))
     return reasons[:3]
 
 
@@ -1020,26 +1020,26 @@ def get_bundle(target_gw):
         return _bundle
 
 
-def get_squad_expected_points(team_input):
+def get_squad_expected_points(team_input, lang="en"):
     # imported here: squad_insights imports this module's siblings, keep the import graph one-directional
     from . import squad_insights
     from .squad_insights import _load_squad, parse_team_id, squad_fingerprint
 
     team_id = parse_team_id(team_input)
     if team_id is None:
-        raise ValueError("Could not find a team ID in that link.")
+        raise LocalizedError("err_no_team_id")
 
     target = _target_gameweek()
     if not target:
-        raise ValueError("No active gameweek found.")
+        raise LocalizedError("err_no_gameweek")
     slots, picks_name, pending, _bank = _load_squad(team_id, target)
 
     players = list(Player.objects.select_related("team").filter(fpl_id__in=slots))
     if not players:
-        raise ValueError("Could not match that squad to the player data yet.")
+        raise LocalizedError("err_squad_no_match")
 
     bundle = get_bundle(target.fpl_id)
-    result_key = f"squad:xp:v2:{team_id}:{squad_fingerprint(slots)}:{':'.join(map(str, bundle.version))}"
+    result_key = f"squad:xp:v3:{team_id}:{squad_fingerprint(slots)}:{':'.join(map(str, bundle.version))}:{lang}"
     try:
         cached = squad_insights.redis_client.get(result_key)
         if cached:
@@ -1047,7 +1047,7 @@ def get_squad_expected_points(team_input):
     except Exception:
         logger.warning("Squad xp cache read failed", exc_info=True)
 
-    result = _build_squad_expected_points(target, players, slots, picks_name, pending, bundle)
+    result = _build_squad_expected_points(target, players, slots, picks_name, pending, bundle, lang)
     try:
         squad_insights.redis_client.set(result_key, json.dumps(result, cls=JSONEncoder), ex=RESULT_TTL)
     except Exception:
@@ -1055,7 +1055,7 @@ def get_squad_expected_points(team_input):
     return result
 
 
-def _build_squad_expected_points(target, players, slots, picks_name, pending, bundle):
+def _build_squad_expected_points(target, players, slots, picks_name, pending, bundle, lang="en"):
     dataset = bundle.dataset
     results = predict_gameweek(
         dataset,
@@ -1086,7 +1086,7 @@ def _build_squad_expected_points(target, players, slots, picks_name, pending, bu
     engine = _engine_views(players, target)
     for e in entries:
         score, form, flag = engine.get(e["id"], (None, None, None))
-        e["verdict"] = player_verdict(e, score, flag, form)
+        e["verdict"] = player_verdict(e, score, flag, form, lang)
 
     captain, vice = pick_captains(starters)
     if captain:
@@ -1101,7 +1101,7 @@ def _build_squad_expected_points(target, players, slots, picks_name, pending, bu
     if captain:
         captain_block = {
             "player": captain,
-            "reasons": captain_reasons(captain, starters),
+            "reasons": captain_reasons(captain, starters, lang),
             "vice": vice,
             "alternatives": captain_alternatives(starters, captain),
         }
@@ -1110,19 +1110,13 @@ def _build_squad_expected_points(target, players, slots, picks_name, pending, bu
         "gameweek": {"id": target.fpl_id, "name": target.name, "deadline": target.deadline_time.isoformat()},
         "squad_gameweek": picks_name,
         "pending_transfers": pending,        # transfers made since that gameweek, already applied
-        "lineup_note": (
-            "The starting XI is the lineup of your last known gameweek with your transfers applied; "
-            "FPL does not publish the lineup for the upcoming gameweek before its deadline."
-        ),
+        "lineup_note": tr("lineup_note", lang),
         "data_through_gameweek": data_through,
         "formation": _formation(starters),
         "starting_xi": starters,
         "bench": bench,
         "recommended_captain": captain_block,
-        "captain_note": None if captain else (
-            "No safe captain pick this week: your fit attackers either face a top-5 side, are doubtful "
-            "or are unlikely to play."
-        ),
+        "captain_note": None if captain else tr("captain_note", lang),
         "xi_estimate": xi_range,
         "missing_players": max(0, len(slots) - len(players)),
     }

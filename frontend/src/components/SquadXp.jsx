@@ -1,26 +1,28 @@
 import { useEffect, useRef, useState } from "react";
 import PlayerPhoto from "./PlayerPhoto";
 import { statusBadge } from "../utils/status";
+import { useI18n } from "../i18n";
 
 const ROWS = ["GKP", "DEF", "MID", "FWD"];
 
-function fixtureText(fixtures) {
-  if (!fixtures.length) return "No game";
-  if (fixtures.length > 1) return `${fixtures.length} games`;
+function fixtureText(fixtures, t) {
+  if (!fixtures.length) return t("xp.noGame");
+  if (fixtures.length > 1) return t("xp.games", { n: fixtures.length });
   const [f] = fixtures;
   return `${f.opponent} (${f.home ? "H" : "A"})`;
 }
 
 function PitchPlayer({ player, selected, onSelect }) {
+  const { t } = useI18n();
   const { verdict } = player;
-  const badge = statusBadge(player);
+  const badge = statusBadge(player, t);
 
   return (
     <button
       type="button"
       className={`pp pp--${verdict.tone}${player.is_captain ? " pp--captain" : ""}${selected ? " pp--selected" : ""}`}
       aria-pressed={selected}
-      aria-label={`${player.name}, ${verdict.label}. Show details`}
+      aria-label={t("xp.playerAria", { name: player.name, label: verdict.label })}
       onClick={() => onSelect(player.id)}
     >
       <span className="pp-shirt">
@@ -31,7 +33,7 @@ function PitchPlayer({ player, selected, onSelect }) {
       </span>
       <span className="pp-plate">
         <strong>{player.name}</strong>
-        <small>{fixtureText(player.fixtures)}</small>
+        <small>{fixtureText(player.fixtures, t)}</small>
       </span>
       <span className={`pp-verdict pp-verdict--${verdict.tone}`}>{verdict.label}</span>
     </button>
@@ -39,21 +41,18 @@ function PitchPlayer({ player, selected, onSelect }) {
 }
 
 // Ownership tag from the API: how widely the player is owned across all FPL managers.
-const OWNERSHIP_TAGS = {
-  template: "Template player",
-  medium: "Medium ownership",
-  differential: "Differential",
-};
+const OWNERSHIP_TAGS = ["template", "medium", "differential"];
 
 function PlayerDetail({ player, onClose, innerRef }) {
+  const { t } = useI18n();
   const { verdict } = player;
-  const badge = statusBadge(player);
+  const badge = statusBadge(player, t);
   const fixtures = player.fixtures.length
     ? player.fixtures.map((f) => `${f.opponent} (${f.home ? "H" : "A"})`).join(" + ")
-    : "No game this gameweek";
+    : t("xp.noGameThisWeek");
 
   return (
-    <section className="pd" ref={innerRef} tabIndex={-1} aria-label={`${player.name} details`}>
+    <section className="pd" ref={innerRef} tabIndex={-1} aria-label={t("xp.detailsAria", { name: player.name })}>
       <div className="pd-head">
         <PlayerPhoto className="pd-photo" name={player.name} photoUrl={player.photo_url} />
         <div className="pd-title">
@@ -70,17 +69,17 @@ function PlayerDetail({ player, onClose, innerRef }) {
 
       <div className="pd-tags">
         {badge && <span className={`player-status-badge player-status-badge--${badge.tone}`}>{badge.label}</span>}
-        {player.faces_top_team && <span className="pd-tag">Faces a top-5 side</span>}
-        {player.premium && <span className="pd-tag pd-tag--prime">Premium player</span>}
-        {OWNERSHIP_TAGS[player.ownership_tag] && (
-          <span className={`pd-tag pd-tag--${player.ownership_tag}`}>{OWNERSHIP_TAGS[player.ownership_tag]}</span>
+        {player.faces_top_team && <span className="pd-tag">{t("xp.topSide")}</span>}
+        {player.premium && <span className="pd-tag pd-tag--prime">{t("xp.premium")}</span>}
+        {OWNERSHIP_TAGS.includes(player.ownership_tag) && (
+          <span className={`pd-tag pd-tag--${player.ownership_tag}`}>{t(`xp.own.${player.ownership_tag}`)}</span>
         )}
-        {player.low_data && <span className="pd-tag">Few games played</span>}
+        {player.low_data && <span className="pd-tag">{t("xp.fewGames")}</span>}
       </div>
 
       {player.recent_points.length > 0 && (
         <div className="pd-recent">
-          <span>Last {player.recent_points.length} games</span>
+          <span>{t("xp.last", { n: player.recent_points.length })}</span>
           <ul>
             {player.recent_points.map((points, index) => (
               <li key={index}>{points}</li>
@@ -90,20 +89,21 @@ function PlayerDetail({ player, onClose, innerRef }) {
       )}
 
       <button type="button" className="pd-back" onClick={onClose}>
-        ↑ Back to lineup
+        {t("xp.back")}
       </button>
     </section>
   );
 }
 
 function CaptainCard({ captain, onSelect }) {
+  const { lang, t } = useI18n();
   const { player, vice, reasons, alternatives = [] } = captain;
 
   return (
-    <section className="cap-card" aria-label="Suggested captain">
+    <section className="cap-card" aria-label={t("xp.captainAria")}>
       <PlayerPhoto className="cap-photo" name={player.name} photoUrl={player.photo_url} />
       <div className="cap-info">
-        <span className="cap-label">Suggested captain</span>
+        <span className="cap-label">{t("xp.captain")}</span>
         <strong className="cap-name">{player.name}</strong>
         {reasons.length > 0 && (
           <ul className="cap-reasons">
@@ -116,18 +116,18 @@ function CaptainCard({ captain, onSelect }) {
 
       {(alternatives.length > 0 || vice) && (
         <p className="cap-also">
-          Also consider:{" "}
+          {t("xp.alsoConsider")}{" "}
           {[...alternatives, ...(vice && !alternatives.some((a) => a.id === vice.id) ? [vice] : [])]
             .slice(0, 3)
             .map((option, index) => (
               <span key={option.id}>
-                {index > 0 && ", "}
+                {index > 0 && (lang === "fa" ? "، " : ", ")}
                 <button type="button" className="cap-link" onClick={() => onSelect(option.id)}>
                   {option.name}
                 </button>
               </span>
             ))}
-          . The armband is your call.
+          . {t("xp.armband")}
         </p>
       )}
     </section>
@@ -135,6 +135,7 @@ function CaptainCard({ captain, onSelect }) {
 }
 
 function SquadXp({ data }) {
+  const { t, gw } = useI18n();
   const [selectedId, setSelectedId] = useState(null);
   const detailRef = useRef(null);
   const pitchRef = useRef(null);
@@ -159,10 +160,10 @@ function SquadXp({ data }) {
   };
 
   return (
-    <section className="squad-xp" aria-label="Your gameweek outlook">
+    <section className="squad-xp" aria-label={t("xp.aria")}>
       <header className="squad-xp-header">
-        <h3>Outlook · {data.gameweek.name}</h3>
-        <p>A guide for the week, not a forecast. Tap a player for details; the decisions are yours.</p>
+        <h3>{t("xp.title", { gameweek: gw(data.gameweek.name) })}</h3>
+        <p>{t("xp.intro")}</p>
       </header>
 
       <div className="pitch" ref={pitchRef}>
@@ -188,7 +189,7 @@ function SquadXp({ data }) {
 
         {data.bench.length > 0 && (
           <div className="bench">
-            <span className="bench-title">Bench</span>
+            <span className="bench-title">{t("xp.bench")}</span>
             <div className="bench-row">
               {data.bench.map((player) => (
                 <PitchPlayer
@@ -205,11 +206,11 @@ function SquadXp({ data }) {
 
       {estimate && (
         <div className="xp-total">
-          <span>Starting XI estimate</span>
+          <span>{t("xp.estimate")}</span>
           <strong>
-            {estimate.low}–{estimate.high} points
+            {t("xp.estimateRange", { low: estimate.low, high: estimate.high })}
           </strong>
-          <small>{estimate.includes_captain ? "Captain counted twice. " : ""}Real weeks swing more than this.</small>
+          <small>{estimate.includes_captain ? `${t("xp.captainTwice")} ` : ""}{t("xp.swing")}</small>
         </div>
       )}
 
@@ -219,7 +220,7 @@ function SquadXp({ data }) {
       {!data.recommended_captain && data.captain_note && <p className="cap-note">{data.captain_note}</p>}
 
       <p className="xp-footnote">
-        {data.lineup_note} Based on gameweeks up to {data.data_through_gameweek}.
+        {t("xp.footnote", { note: data.lineup_note, n: data.data_through_gameweek })}
       </p>
     </section>
   );

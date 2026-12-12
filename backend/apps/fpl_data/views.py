@@ -1,3 +1,4 @@
+from django.db.models import Case, IntegerField, Value, When
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -9,11 +10,14 @@ from .serializers import (
 from .squad_insights import get_squad_insights
 from .expected_points import get_squad_expected_points
 from .compare_engine import compare_players
+from .i18n import error_message
 from .throttles import LLMBurstThrottle, LLMDailyThrottle, PublicReadThrottle
 
 POSITIONS = {"GKP", "DEF", "MID", "FWD"}
 MAX_SEARCH_LENGTH = 50
 MAX_PAGE = 100          # 2,500 players at 25 per page: far more than exist
+
+POSITION_ORDER = ["GKP", "DEF", "MID", "FWD"]
 
 SORT_FIELDS = {
     "total_points": "-total_points",
@@ -54,7 +58,15 @@ class PlayerListView(APIView):
             qs = qs.filter(team_id=team_id)
 
         order_by = SORT_FIELDS.get(sort, "-total_points")
-        qs = qs.order_by(order_by)
+        if team_id and not position:
+            # A whole club: keep the positions together (goalkeepers, defenders, midfielders, forwards) and
+            # apply the chosen sort inside each position, instead of mixing the positions by that sort.
+            qs = qs.annotate(position_rank=Case(
+                *[When(position=p, then=Value(i)) for i, p in enumerate(POSITION_ORDER)],
+                default=Value(len(POSITION_ORDER)), output_field=IntegerField(),
+            )).order_by("position_rank", order_by, "id")
+        else:
+            qs = qs.order_by(order_by)
 
         total = qs.count()
         start = (page - 1) * page_size
@@ -91,7 +103,7 @@ class ComparePlayersView(APIView):
                 req.validated_data["horizon"],
             )
         except ValueError as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": error_message(e, req.validated_data["lang"])}, status=status.HTTP_400_BAD_REQUEST)
 
 
         return Response(result)
@@ -107,7 +119,7 @@ class SquadInsightsView(APIView):
         try:
             result = get_squad_insights(req.validated_data["team"], req.validated_data["lang"])
         except ValueError as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": error_message(e, req.validated_data["lang"])}, status=status.HTTP_400_BAD_REQUEST)
  
         return Response(result)
 
@@ -123,8 +135,8 @@ class SquadExpectedPointsView(APIView):
         req.is_valid(raise_exception=True)
 
         try:
-            result = get_squad_expected_points(req.validated_data["team"])
+            result = get_squad_expected_points(req.validated_data["team"], req.validated_data["lang"])
         except ValueError as e:
-            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"error": error_message(e, req.validated_data["lang"])}, status=status.HTTP_400_BAD_REQUEST)
 
         return Response(result)

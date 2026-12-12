@@ -3,26 +3,28 @@ import {
   LINKEDIN_URL,
   CONTACT_EMAIL,
 } from "../config/links";
+import { useI18n } from "../i18n";
 
 function Footer() {
+  const { t } = useI18n();
   const links = [
-    GITHUB_URL && { label: "GitHub", href: GITHUB_URL },
-    LINKEDIN_URL && { label: "LinkedIn", href: LINKEDIN_URL },
-    CONTACT_EMAIL && { label: "Email", href: `mailto:${CONTACT_EMAIL}` },
+    GITHUB_URL && { label: t("footer.github"), href: GITHUB_URL },
+    LINKEDIN_URL && { label: t("footer.linkedin"), href: LINKEDIN_URL },
+    CONTACT_EMAIL && { label: t("footer.email"), href: `mailto:${CONTACT_EMAIL}` },
   ].filter(Boolean);
 
   return (
     <footer className="site-footer">
       <div className="site-footer-inner">
         <p className="site-footer-desc">
-          <strong>PuckFPL</strong> — Stats to help you see the picture. The decisions stay yours.
+          <strong>PuckFPL</strong> — {t("footer.tagline")}
         </p>
 
         {links.length > 0 && (
           <div className="site-footer-links">
             {links.map((l) => (
               <a
-                key={l.label}
+                key={l.href}
                 href={l.href}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -34,16 +36,11 @@ function Footer() {
         )}
 
         <p className="site-footer-sub">
-          Not affiliated with the Premier League or Fantasy Premier League.
+          {t("footer.notAffiliated")}
         </p>
 
         <p className="site-footer-disclaimer">
-          PuckFPL is an independent, unofficial project. It is not affiliated with, endorsed
-          by or connected to the Premier League, Fantasy Premier League or any club or player.
-          All names, logos, player photos and trademarks belong to their respective owners.
-          Data comes from the official FPL API. PuckFPL is a helper tool and does not replace
-          your own decisions. Scores and AI-written verdicts are for information only; they
-          can be wrong and do not guarantee FPL results.
+          {t("footer.legal")}
         </p>
       </div>
     </footer>

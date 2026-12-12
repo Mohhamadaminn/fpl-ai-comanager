@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { Fragment, useState, useEffect, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { searchPlayers, getTeams } from "../api/compare";
 import { lockScroll } from "../utils/scrollLock";
@@ -7,25 +7,21 @@ import TeamBadge from "./TeamBadge";
 import PlayerPhoto from "./PlayerPhoto";
 import { photoOf } from "../utils/photo";
 import { statusBadge } from "../utils/status";
+import { useI18n } from "../i18n";
 
 const POSITIONS = [
-  { value: "", label: "All" },
+  { value: "", label: null }, // "All" is translated at render time
   { value: "GKP", label: "GKP" },
   { value: "DEF", label: "DEF" },
   { value: "MID", label: "MID" },
   { value: "FWD", label: "FWD" },
 ];
 
-const SORTS = [
-  { value: "total_points", label: "Total Points" },
-  { value: "form", label: "Form" },
-  { value: "price", label: "Price (high-low)" },
-  { value: "price_asc", label: "Price (low-high)" },
-  { value: "selected_by_percent", label: "Ownership" },
-  { value: "name", label: "Name" },
-];
+const SORT_VALUES = ["total_points", "form", "price", "price_asc", "selected_by_percent", "name"];
 
 function PlayerPickerModal({ lockedPosition, excludeId, onSelect, onClose }) {
+  const { t } = useI18n();
+  const sorts = SORT_VALUES.map((value) => ({ value, label: t(`picker.sort.${value}`) }));
   const [search, setSearch] = useState("");
   const [position, setPosition] = useState(lockedPosition || "");
   const [team, setTeam] = useState("");
@@ -68,18 +64,18 @@ function PlayerPickerModal({ lockedPosition, excludeId, onSelect, onClose }) {
         className="picker-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="Select a player"
+        aria-label={t("picker.title")}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="picker-header">
-          <h3>Select a Player</h3>
-          <button className="picker-close" aria-label="Close" onClick={onClose}>✕</button>
+          <h3>{t("picker.title")}</h3>
+          <button className="picker-close" aria-label={t("common.close")} onClick={onClose}>✕</button>
         </div>
 
         <input
           className="picker-search"
           type="text"
-          placeholder="Search by name..."
+          placeholder={t("picker.search")}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           autoFocus
@@ -94,7 +90,7 @@ function PlayerPickerModal({ lockedPosition, excludeId, onSelect, onClose }) {
                 onClick={() => !lockedPosition && setPosition(p.value)}
                 disabled={!!lockedPosition}
               >
-                {p.label}
+                {p.label ?? t("picker.all")}
               </button>
             ))}
           </div>
@@ -103,12 +99,12 @@ function PlayerPickerModal({ lockedPosition, excludeId, onSelect, onClose }) {
             value={team}
             onChange={setTeam}
             options={[
-              { value: "", label: "All Teams" },
-              ...teams.map((t) => ({
-                value: t.id,
-                label: t.name,
-                triggerLabel: t.short_name,
-                icon: <TeamBadge code={t.code} />,
+              { value: "", label: t("picker.allTeams") },
+              ...teams.map((tm) => ({
+                value: tm.id,
+                label: tm.name,
+                triggerLabel: tm.short_name,
+                icon: <TeamBadge code={tm.code} />,
               })),
             ]}
           />
@@ -116,20 +112,24 @@ function PlayerPickerModal({ lockedPosition, excludeId, onSelect, onClose }) {
           <CustomSelect
             value={sort}
             onChange={setSort}
-            options={SORTS}
+            options={sorts}
           />
 
         </div>
 
         {lockedPosition && (
-          <p className="picker-lock-note">Showing {lockedPosition} only, to match your other pick.</p>
+          <p className="picker-lock-note">{t("picker.lockNote", { position: lockedPosition })}</p>
         )}
 
         <ul className="picker-list">
-          {players.map((p) => {
-            const badge = statusBadge(p);
+          {players.map((p, index) => {
+            const badge = statusBadge(p, t);
+            // Browsing one whole club: the API lists it position by position, so each position gets a heading.
+            const heading = team && !position && p.position !== players[index - 1]?.position;
             return (
-              <li key={p.id} onClick={() => onSelect(p)}>
+              <Fragment key={p.id}>
+                {heading && <li className="picker-group">{t(`picker.pos.${p.position}`)}</li>}
+              <li onClick={() => onSelect(p)}>
                 <PlayerPhoto className="picker-list-photo" name={p.web_name} photoUrl={photoOf(p)} />
                 <div className="picker-list-info">
                   <strong>{p.web_name}</strong>
@@ -145,16 +145,17 @@ function PlayerPickerModal({ lockedPosition, excludeId, onSelect, onClose }) {
                 </div>
                 <span className="picker-list-price">£{p.price}m</span>
               </li>
+              </Fragment>
             );
           })}
           {!loading && players.length === 0 && (
-            <li className="picker-empty">No players found</li>
+            <li className="picker-empty">{t("picker.empty")}</li>
           )}
         </ul>
 
         {hasMore && (
           <button className="picker-load-more" onClick={() => fetchPlayers(page + 1)} disabled={loading}>
-            {loading ? "Loading..." : "Load more"}
+            {loading ? t("picker.loading") : t("picker.loadMore")}
           </button>
         )}
       </div>

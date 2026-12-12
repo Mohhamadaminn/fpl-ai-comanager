@@ -3,12 +3,14 @@ import PlayerPickerModal from "./PlayerPickerModal";
 import PlayerPhoto from "./PlayerPhoto";
 import { photoOf } from "../utils/photo";
 import { statusBadge } from "../utils/status";
+import { useI18n } from "../i18n";
 
 function PlayerSearchSelect({ label, position, excludeId, value, onSelect }) {
   const [modalOpen, setModalOpen] = useState(false);
+  const { t } = useI18n();
 
   if (value) {
-    const badge = statusBadge(value);
+    const badge = statusBadge(value, t);
     return (
       <div className="player-select">
         <span className="player-select-label">{label}</span>
@@ -33,7 +35,7 @@ function PlayerSearchSelect({ label, position, excludeId, value, onSelect }) {
               <span className="player-status-news">{value.news}</span>
             )}
           </div>
-          <button type="button" onClick={() => onSelect(null)}>Change</button>
+          <button type="button" onClick={() => onSelect(null)}>{t("common.change")}</button>
         </div>
       </div>
     );
@@ -43,7 +45,7 @@ function PlayerSearchSelect({ label, position, excludeId, value, onSelect }) {
     <div className="player-select">
       <span className="player-select-label">{label}</span>
       <button className="player-select-trigger" onClick={() => setModalOpen(true)}>
-        + Select a player
+        {t("picker.select")}
       </button>
       {modalOpen && (
         <PlayerPickerModal

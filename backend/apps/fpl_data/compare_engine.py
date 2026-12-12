@@ -9,6 +9,7 @@ import statistics
 from collections import Counter
 from django.db.models import Count, Max, Q, Sum
 
+from .i18n import LocalizedError, join_and, tr, tr_plural
 from .llm import is_llm_outage, llm_allowed, llm_record_failure
 from .models import Fixture, Gameweek, Player, PlayerGameweekStat, Team
 from .services import (
@@ -556,7 +557,7 @@ def _build_population(position, gameweek, window_ids):
     if len(pool) < 8:  # very early season: fall back to anyone who has played
         pool = {pid: a for pid, a in agg.items() if a["season_minutes"] > 0}
     if not pool:
-        raise ValueError("Not enough finished-gameweek data to compare players yet.")
+        raise LocalizedError("err_compare_not_enough_data")
 
     metrics, medians = {}, {}
     recent_ppg = [a["last_form_points"] / a["last_apps"] for a in pool.values() if a["last_apps"] > 0]
@@ -832,7 +833,7 @@ def _fixture_context(gameweek, position, horizon=1, ratings=None):
         .order_by("gameweek__fpl_id", "kickoff_time")
     )
     if not fixtures:
-        raise ValueError(f"Fixtures for {gameweek.name} are not synced yet.")
+        raise LocalizedError("err_fixtures_not_synced", gameweek=gameweek.name)
 
     teams = list(Team.objects.all())
     if ratings is None:
@@ -933,12 +934,13 @@ def _midfielder_dc(stats, population):
     return _dc_bonus(stats, population, "MID")
 
 
-def _out_label(status):
+def _out_label(status, lang="en"):
     """Plain word for why a player is ruled out ('d' with a 0% chance is simply unavailable)."""
-    return STATUS_LABELS.get(status, "unavailable") if status != "d" else "unavailable"
+    key = status if status in STATUS_LABELS and status != "d" else "u"
+    return tr(f"status_{key}", lang)
 
 
-def _player_notes(player, availability, stats, window_ids, minutes_per_appearance, returned=None):
+def _player_notes(player, availability, stats, window_ids, minutes_per_appearance, returned=None, lang="en"):
     """Plain-English notes for the user (level: high / medium / low): availability, long absence,
     very few minutes. They are shown next to the player and passed to the verdict."""
     notes = []
@@ -946,16 +948,15 @@ def _player_notes(player, availability, stats, window_ids, minutes_per_appearanc
     news = (player.news or "").strip()
     if mult < 1:
         if mult <= 0:
-            label = _out_label(player.status)
-            text = f"Ruled out for the next gameweek ({label}), so he is not recommended as a pick."
+            text = tr("note_out", lang, label=_out_label(player.status, lang))
             level = "high"
         else:
-            text = f"Doubtful for the next gameweek (about a {int(round(mult * 100))}% chance of playing)."
+            text = tr("note_doubt", lang, pct=int(round(mult * 100)))
             level = "medium"
         if news:
-            text += f" News: {news.rstrip('.')}."
+            text += tr("note_news", lang, news=news.rstrip("."))
         if not AVAILABILITY_AFFECTS_SCORE:
-            text += " His score only shows how well he plays when fit."
+            text += tr("note_score_when_fit", lang)
         notes.append({"type": "availability", "level": level, "text": text})
 
     window = len(window_ids)
@@ -965,41 +966,38 @@ def _player_notes(player, availability, stats, window_ids, minutes_per_appearanc
     if last_apps == 0:
         notes.append({
             "type": "no_games", "level": "high",
-            "text": "Has not played any minutes this season, so there is nothing to judge him on yet.",
+            "text": tr("note_no_games", lang),
         })
         return notes
 
     if window_apps == 0:
         notes.append({
             "type": "absent", "level": "high",
-            "text": (f"Has not played in the last {window} gameweeks (last appeared in gameweek {last_gw}). "
-                     f"His numbers come from his last {last_apps} games, so they may be out of date."),
+            "text": tr("note_absent_long", lang, window=window, last_gw=last_gw, last_apps=last_apps),
         })
     elif returned:
         games = returned["games_since"]
         notes.append({
             "type": "returned", "level": "medium",
-            "text": (f"Just back after missing about {returned['missed']} gameweeks, with "
-                     f"{games} game{'s' if games > 1 else ''} played since. The rest of his numbers are "
-                     "from before the break, so he may not be at full minutes yet."),
+            "text": tr_plural("note_returned", games, lang, missed=returned["missed"]),
         })
     elif window_apps <= window - 2:
         notes.append({
             "type": "absent", "level": "low",
-            "text": (f"Played only {window_apps} of the last {window} gameweeks. "
-                     "His numbers only count the games he actually played."),
+            "text": tr("note_absent_low", lang, window_apps=window_apps, window=window),
         })
 
     # No note for low playing time: its effect is shown only through the Minutes axis (the multiplier).
     if stats["season_minutes"] < MIN_POP_MINUTES:
         notes.append({
             "type": "low_sample", "level": "low",
-            "text": "Very little playing time this season, so his numbers are less reliable.",
+            "text": tr("note_low_sample", lang),
         })
     return notes
 
 
-def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minutes=False, apply_elite_floor=True):
+def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minutes=False, apply_elite_floor=True,
+                  lang="en"):
     position = player.position
     stats = agg.get(player.id, _EMPTY_AGG)
     fixture_list = fixture_ctx["info"].get(player.team_id, [])
@@ -1022,21 +1020,23 @@ def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minut
             spec = METRICS[key]
             value = _shrunk_rate_capped(stats[spec["num"]], stats[spec["den"]], population["medians"][key])
             pct = _percentile(value, population["metrics"][key], spec["lower"])
-        label = METRICS[key]["label"] if key in METRICS else EXTRA_LABELS[key]
         breakdown[key] = {
-            "label": label,
+            "label": tr(f"label_{key}", lang),
             "value": round(value, 2) if value is not None else None,
             "score": pct,
             "weight": weight,
-            "description": FIELD_DESCRIPTIONS.get(key, ""),
+            "description": tr(f"desc_{key}", lang) if key in FIELD_DESCRIPTIONS else "",
         }
         base += pct * weight
 
-    # These two numbers are "lower is better": say what they are so they are not read as a score.
+    # Team strength and fixture ease are shown as a whole number out of 10: the exact figures behind them
+    # (a 0-100 rating, an average FDR) mean little to a reader. The scores and the ranking are untouched.
+    if "team_strength" in breakdown:
+        breakdown["team_strength"]["display"] = tr("out_of_10", lang, n=round(breakdown["team_strength"]["score"] / 10))
     if "fixtures_fdr" in breakdown:
         breakdown["fixtures_fdr"]["display"] = (
-            f"{avg_fdr:g} / 5"
-            if avg_fdr is not None else "No upcoming fixture"
+            tr("out_of_10", lang, n=round((5 - avg_fdr) / 4 * 10))      # FDR 1 (easiest) -> 10, FDR 5 -> 0
+            if avg_fdr is not None else tr("no_upcoming_fixture", lang)
         )
     if "xgc_season" in breakdown:
         breakdown["xgc_season"]["display"] = f"{breakdown['xgc_season']['value']} xGC/90"
@@ -1048,23 +1048,25 @@ def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minut
         breakdown["form"].update({
             "games": games,
             "recent_points": total,
+            "season_points": int(player.total_points),
             "returns": returns,
             "hauls": hauls,
             "recent_points_per_game": round(total / games, 2) if games else 0.0,
             "season_points_per_game": round(form_season, 2),
-            "display": (f"{total} pts{'' if games >= RECENT_APPEARANCES else f' in {games}'}"
-                        f" · {returns} {'return' if returns == 1 else 'returns'}"
-                        f" · {hauls} {'haul' if hauls == 1 else 'hauls'}"),
+            # Season total first, the last games in brackets underneath ("112 pts" / "(31 pts in last 5 games)").
+            "display": (tr("pts_total", lang, n=int(player.total_points))
+                        + " · "
+                        + "(" + tr_plural("pts_recent", games, lang, points=total) + ")"),
         })
 
     if position in DC_BONUS_MAX:                                              # CHANGED (was == "MID")
         dc = _dc_bonus(stats, population, position)
         base += dc["bonus"]
         breakdown["dc_recent"] = {
-            "label": METRICS["dc_recent"]["label"],
+            "label": tr("label_dc_recent", lang),
             "value": round(dc["avg"], 1),
             "score": dc["pct"],
-            "description": FIELD_DESCRIPTIONS["dc_recent"],
+            "description": tr("desc_dc_recent", lang),
             "weight": 0,  # a bonus only for players with a real DC threat
             "active": dc["active"],
             "bonus": dc["bonus"],                                             # (debug / display)
@@ -1114,10 +1116,10 @@ def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minut
     if ignore_minutes and not sub_risk:  # equalize only when neither shows recent sub risk
         playing_factor = 1.0
     breakdown["minutes_per_game"] = {
-        "label": "Minutes",
+        "label": tr("label_minutes_per_game", lang),
         "value": round(minutes_per_appearance, 1),
         "score": round(playing_factor * 100, 1),
-        "description": FIELD_DESCRIPTIONS["minutes_per_game"],
+        "description": tr("desc_minutes_per_game", lang),
         "weight": 0,  # multiplier, see below
         "last_game": latest_minutes,
     }
@@ -1126,7 +1128,7 @@ def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minut
     final = base * playing_factor * (availability["multiplier"] if AVAILABILITY_AFFECTS_SCORE else 1.0)
     price = float(player.price)
     last_gw = int(stats["last_played_gw"])
-    notes = _player_notes(player, availability, stats, window_ids, minutes_per_appearance, returned)
+    notes = _player_notes(player, availability, stats, window_ids, minutes_per_appearance, returned, lang)
 
     return {
         "id": player.id,
@@ -1174,7 +1176,7 @@ def _scores_tied(score_a, score_b):
     return math.floor(score_a + 0.5) == math.floor(score_b + 0.5)
 
 
-def _pick_winner(entry_a, entry_b, tie=False):
+def _pick_winner(entry_a, entry_b, tie=False, lang="en"):
     """(winner_id, ruled_out_override, caution). A player who is ruled out for the next gameweek is
     never the recommended pick, whatever his numbers. If both are out, or the winner is only
     doubtful, the higher score still wins but a caution explains the risk.
@@ -1187,48 +1189,46 @@ def _pick_winner(entry_a, entry_b, tie=False):
 
     if out_a != out_b:
         winner, loser = (entry_b, entry_a) if out_a else (entry_a, entry_b)
-        caution = (f"{loser['name']} is ruled out for the next gameweek, so he is not recommended, "
-                   "whatever his numbers.")
+        caution = tr("caution_ruled_out", lang, name=loser["name"])
         return winner["id"], True, caution
     if out_a and out_b:
-        caution = "Both players are ruled out for the next gameweek. Neither is a good pick right now."
+        caution = tr("caution_both_out", lang)
         return by_score["id"], False, caution
     if tie:
         doubtful = [e["name"] for e in (entry_a, entry_b) if e["availability"]["multiplier"] < 1]
         if doubtful:
-            caution = (f"{' and '.join(doubtful)} {'is' if len(doubtful) == 1 else 'are'} doubtful for the next "
-                       "gameweek. Check the latest news before choosing.")
+            caution = tr(f"caution_tie_doubtful_{'one' if len(doubtful) == 1 else 'other'}", lang,
+                         names=join_and(doubtful, lang))
             return by_score["id"], False, caution
         return by_score["id"], False, None
     if by_score["availability"]["multiplier"] < 1:
-        caution = (f"{by_score['name']} has the higher score but is doubtful for the next gameweek. "
-                   "Check the latest news before choosing him.")
+        caution = tr("caution_doubtful_winner", lang, name=by_score["name"])
         return by_score["id"], False, caution
     return by_score["id"], False, None
 
 
 def compare_players(player_a_id: int, player_b_id: int, lang: str = "en", horizon: int = 1) -> dict:
     if player_a_id == player_b_id:
-        raise ValueError("Choose two different players.")
+        raise LocalizedError("err_same_players")
     if not isinstance(horizon, int) or not 1 <= horizon <= MAX_HORIZON:
-        raise ValueError(f"Choose between 1 and {MAX_HORIZON} gameweeks to look ahead.")
+        raise LocalizedError("err_horizon", max=MAX_HORIZON)
 
     players = {
         p.id: p for p in Player.objects.select_related("team").filter(id__in=[player_a_id, player_b_id])
     }
     player_a, player_b = players.get(player_a_id), players.get(player_b_id)
     if not player_a or not player_b:
-        raise ValueError("One or both players not found.")
+        raise LocalizedError("err_players_not_found")
     if player_a.position != player_b.position:
-        raise ValueError("Players must be in the same position.")
+        raise LocalizedError("err_position_mismatch")
 
     gameweek = _target_gameweek()
     if not gameweek:
-        raise ValueError("No active gameweek found.")
+        raise LocalizedError("err_no_gameweek")
 
     window_ids = _recent_window_ids(gameweek)
     if not window_ids:
-        raise ValueError("Not enough finished-gameweek data to compare players yet.")
+        raise LocalizedError("err_compare_not_enough_data")
 
     position = player_a.position
     ratings = _team_ratings(gameweek)  # computed once: used by both the past-game and the upcoming-fixture ease
@@ -1252,8 +1252,8 @@ def compare_players(player_a_id: int, player_b_id: int, lang: str = "en", horizo
         and _last_game_full(player_b)
     )
 
-    entry_a = _score_player(player_a, agg, window_ids, population, fixture_ctx, ignore_minutes)
-    entry_b = _score_player(player_b, agg, window_ids, population, fixture_ctx, ignore_minutes)
+    entry_a = _score_player(player_a, agg, window_ids, population, fixture_ctx, ignore_minutes, lang=lang)
+    entry_b = _score_player(player_b, agg, window_ids, population, fixture_ctx, ignore_minutes, lang=lang)
 
     # Midfielders and defenders: if neither has a real DC threat, DC plays no part, so hide the axis.
     # (This used to compare the position string with the dict itself, so it never ran.)
@@ -1262,7 +1262,7 @@ def compare_players(player_a_id: int, player_b_id: int, lang: str = "en", horizo
             del e["breakdown"]["dc_recent"]
 
     tied = _scores_tied(entry_a["score"], entry_b["score"])
-    winner_id, ruled_out_override, caution = _pick_winner(entry_a, entry_b, tied)
+    winner_id, ruled_out_override, caution = _pick_winner(entry_a, entry_b, tied, lang)
     # Level scores mean there is no better pick. A player who is ruled out still loses to the other one.
     tie = tied and not ruled_out_override
     margin = round(abs(entry_a["score"] - entry_b["score"]), 2)
@@ -1341,7 +1341,7 @@ def _role(points):
     return "level"
 
 
-def _verdict_edges(winner, other):
+def _verdict_edges(winner, other, lang="en"):
     """Who is ahead on each aspect, in overall-score points: weight x score gap per axis, which is
     exactly how the final score is built. Playing time is the gap between the two multipliers."""
     points = {}
@@ -1355,7 +1355,7 @@ def _verdict_edges(winner, other):
     avg_base = (winner["base_score"] + other["base_score"]) / 2
     points["playing_time"] = gap * avg_base if abs(gap) >= PLAYING_TIME_GAP else 0.0
 
-    words = ASPECT_WORDS["en"]
+    words = ASPECT_WORDS.get(lang, ASPECT_WORDS["en"])    # the meaning is given to the LLM in the answer language
     edges = sorted(
         (
             {"aspect": k, "meaning": words[k], "ahead": _role(p), "size": "clearly" if abs(p) >= EDGE_CLEAR else "slightly"}
@@ -1394,6 +1394,32 @@ def _verdict_player(entry, covered):
     }
 
 
+PERSIAN_STYLE = (
+    "Write natural, fluent, polite written Persian (standard Persian, not colloquial), the way a Persian football "
+    "analyst writes for fans: short clear sentences, no word-for-word translation from English. Use NO English "
+    "words, abbreviations or technical terms at all: say everything in plain Persian (for example use the "
+    "\"meaning\" text of an aspect). Refer to players only with their {player_<id>} placeholder. Use the Persian "
+    "comma \"،\", put a space after every punctuation mark, and keep numbers in Latin digits."
+)
+_ASPECT_CODE_RE = re.compile(
+    r"xgi_?recent|xgi_?season|xgc_?season|cs_?season|bps_?recent|dc_?recent|team_?strength|fixtures_?fdr|"
+    r"playing_?time|level_on|what_keeps_it_close|\bwinner\b|\bother\b",
+    re.I,
+)
+_PLACEHOLDER_RE = re.compile(r"\{player_\d+\}")
+
+
+def _verdict_clean(text, lang):
+    """Internal codes must never reach the reader, and a Persian verdict must be Persian (the only Latin
+    letters allowed are the player placeholders and the name FPL)."""
+    rest = _PLACEHOLDER_RE.sub("", text)
+    if _ASPECT_CODE_RE.search(rest):
+        return False
+    if lang == "fa" and re.search(r"[A-Za-z]", re.sub(r"\bFPL\b", "", rest)):
+        return False
+    return True
+
+
 def _verdict_consistent(text, claims, facts, has_notes):
     """The verdict is only shown when what it claims matches the decisions made in code."""
     if not claims:
@@ -1411,10 +1437,10 @@ def _fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override
     fa = lang == "fa"
     w, o = f"{{player_{winner['id']}}}", f"{{player_{other['id']}}}"
     if both_out:
-        return ("هر دو بازیکن برای گیم‌ویک بعد خارج از دسترس‌اند، پس الان هیچ‌کدوم انتخاب خوبی نیستن." if fa
+        return ("هر دو بازیکن برای گیم‌ویک بعد در دسترس نیستند، پس فعلاً هیچ‌کدام انتخاب خوبی نیستند." if fa
                 else "Both players are ruled out for the next gameweek, so neither is a good pick right now.")
     if ruled_out_override:
-        return (f"{w} انتخاب این گیم‌ویکه، چون {o} برای گیم‌ویک بعد خارج از دسترسه." if fa
+        return (f"{w} انتخاب این گیم‌ویک است، چون {o} برای گیم‌ویک بعد در دسترس نیست." if fa
                 else f"{w} is the pick because {o} is ruled out for the next gameweek.")
 
     words = ASPECT_WORDS["fa" if fa else "en"]
@@ -1423,11 +1449,11 @@ def _fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override
     if tie:
         # Level scores: nobody is "the better pick"; "winner" is only the reference side of the edges.
         if fa:
-            text = f"{w} و {o} در مجموع امتیاز یکسانی دارن، پس انتخاب برتری وجود نداره."
+            text = f"{w} و {o} در مجموع امتیاز یکسانی دارند، پس انتخاب برتری وجود ندارد."
             if mine:
-                text += f" {w} در {' و '.join(mine)} جلوتره."
+                text += f" {w} در {' و '.join(mine)} جلوتر است."
             if theirs:
-                text += f" {o} در {words[theirs['aspect']]} جلوتره."
+                text += f" {o} در {words[theirs['aspect']]} جلوتر است."
             return text
         text = f"{w} and {o} score the same overall, so there is no clear pick."
         if mine:
@@ -1436,11 +1462,11 @@ def _fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override
             text += f" {o} is ahead on {words[theirs['aspect']]}."
         return text
     if fa:
-        text = f"{w} انتخاب بهتریه" + (f"، چون در {' و '.join(mine)} جلوتره." if mine else ".")
+        text = f"{w} انتخاب بهتری است" + (f"؛ چون در {' و '.join(mine)} جلوتر است." if mine else ".")
         if theirs:
-            text += f" {o} در {words[theirs['aspect']]} جلوتره" + ("، برای همین انتخاب خیلی نزدیکه." if close_call else ".")
+            text += f" {o} در {words[theirs['aspect']]} جلوتر است" + ("؛ برای همین انتخاب بسیار نزدیک است." if close_call else ".")
         elif close_call:
-            text += " انتخاب خیلی نزدیکه."
+            text += " انتخاب بسیار نزدیک است."
         return text
     text = f"{w} is the better pick" + (f", ahead on {' and '.join(mine)}." if mine else ".")
     if theirs:
@@ -1459,7 +1485,7 @@ def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, ga
     both_out = all(e["availability"]["multiplier"] <= 0 for e in (entry_a, entry_b))
     both_weak = all(e["breakdown"]["form"]["score"] < WEAK_FORM_PERCENTILE for e in (entry_a, entry_b))
     has_notes = any(e["notes"] for e in (entry_a, entry_b))
-    facts = _verdict_edges(winner, other)
+    facts = _verdict_edges(winner, other, lang)
 
     # The key includes a fingerprint of everything that drives the verdict, so a cached
     # verdict is discarded automatically when scores, price or availability change.
@@ -1473,7 +1499,7 @@ def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, ga
         + f"|{int(close_call)}|{horizon}|{int(ruled_out_override)}|{int(both_out)}|{int(both_weak)}|{int(tie)}|{winner_id}".encode("utf-8")
         + json.dumps(facts["truth"], sort_keys=True).encode("utf-8")
     ).hexdigest()[:12]
-    cache_key = f"compare:verdict:v11:{first['id']}:{second['id']}:{gameweek.id}:{horizon}:{lang}:{fingerprint}"
+    cache_key = f"compare:verdict:v12:{first['id']}:{second['id']}:{gameweek.id}:{horizon}:{lang}:{fingerprint}"
     try:
         cached = redis_client.get(cache_key)
     except Exception:
@@ -1488,6 +1514,7 @@ def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, ga
         return sanitize_markdown(_substitute_player_placeholders(text, id_to_name))
 
     language_word = "Persian" if lang == "fa" else "English"
+    language_style = PERSIAN_STYLE if lang == "fa" else ""
     covered = [g for g in range(gameweek.fpl_id, gameweek.fpl_id + horizon) if g <= 38]
     summary = {
         "winner_id": winner_id,
@@ -1495,7 +1522,7 @@ def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, ga
         "close_call": close_call,
         "both_players_in_poor_recent_form": both_weak,
         "edges": facts["edges"],
-        "level_on": facts["level_on"],
+        "level_on": [{"aspect": k, "meaning": ASPECT_WORDS.get(lang, ASPECT_WORDS["en"])[k]} for k in facts["level_on"]],
         "what_keeps_it_close": facts["keeps_it_close"],
         "players": {str(e["id"]): _verdict_player(e, covered) for e in (entry_a, entry_b)},
     }
@@ -1538,8 +1565,11 @@ This is only about that period, not the long term.
 
 {lead}
 Write a short verdict (2-3 sentences) in {language_word}.
+{language_style}
 
 How to use the data:
+- "aspect" values are internal codes for the "claims" field only. Never write a code (such as
+  xgi_recent or team_strength) in the verdict: describe the aspect in plain words from its "meaning".
 - "edges" is the complete and final comparison. Each entry says who is ahead on one aspect
   ("winner" = player {winner_id}, "other" = player {other_id}) and by how much ("clearly" or "slightly").
   Base the verdict ONLY on these edges: never contradict a direction, never claim an edge on an aspect
@@ -1592,6 +1622,9 @@ Finally fill "claims": one entry for every aspect your verdict says someone is a
                 break      # the service is struggling: a second attempt right away would only wait again
             continue
         text = (parsed.get("verdict") or "").strip()
+        if text and not _verdict_clean(text, lang):
+            logger.warning("Verdict rejected (codes or foreign words in the text): %r", text[:200])
+            continue
         if text and (not checked or _verdict_consistent(text, parsed.get("claims") or [], facts, has_notes)):
             verdict = finish(text)
             try:

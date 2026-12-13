@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import PlayerPhoto from "./PlayerPhoto";
+import PitchMarkings from "./PitchMarkings";
 import { statusBadge } from "../utils/status";
 import { useI18n } from "../i18n";
 
@@ -167,24 +168,27 @@ function SquadXp({ data }) {
       </header>
 
       <div className="pitch" ref={pitchRef}>
-        <img className="pitch-watermark" src="/logo.png" alt="" aria-hidden="true" draggable="false" />
-        {data.formation && <span className="pitch-formation">{data.formation}</span>}
-        <div className="pitch-rows">
-          {rows.map(
-            (players, index) =>
-              players.length > 0 && (
-                <div className="pitch-row" key={ROWS[index]}>
-                  {players.map((player) => (
-                    <PitchPlayer
-                      key={player.id}
-                      player={player}
-                      selected={player.id === selectedId}
-                      onSelect={select}
-                    />
-                  ))}
-                </div>
-              ),
-          )}
+        <div className="pitch-field">
+          <PitchMarkings />
+          <img className="pitch-watermark" src="/logo.png" alt="" aria-hidden="true" draggable="false" />
+          {data.formation && <span className="pitch-formation">{data.formation}</span>}
+          <div className="pitch-rows">
+            {rows.map(
+              (players, index) =>
+                players.length > 0 && (
+                  <div className={`pitch-row pitch-row--${ROWS[index]}`} key={ROWS[index]}>
+                    {players.map((player) => (
+                      <PitchPlayer
+                        key={player.id}
+                        player={player}
+                        selected={player.id === selectedId}
+                        onSelect={select}
+                      />
+                    ))}
+                  </div>
+                ),
+            )}
+          </div>
         </div>
 
         {data.bench.length > 0 && (

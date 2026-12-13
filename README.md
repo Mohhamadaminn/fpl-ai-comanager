@@ -155,6 +155,7 @@ Optional tuning (all have defaults):
 - **Retries:** FPL sync tasks retry with exponential backoff; user-triggered tasks retry and then tell the user if they still fail.
 - **Idempotent reminders:** the deadline reminder uses a lock and per-user "already sent" markers, so overlapping runs or retries never message anyone twice.
 - **Bot concurrency:** the bot handles multiple updates in parallel and recycles stale database connections.
+- **Usage statistics:** `apps/analytics` counts uses of Compare, Squad Check and Squad xP, plus one site-visit beacon per browser session. Requests only touch Redis; an hourly Celery task copies the day's totals into the database. No IP address is stored: visitors are counted as a daily-salted hash in a HyperLogLog, so the numbers are approximate and a person can't be followed across days. View them in the Django admin under *Feature usage (daily)* (the admin is reachable from private networks only, see `nginx.conf`, so use an SSH tunnel). Set `ANALYTICS_ENABLED=False` to turn it off.
 
 Not covered yet: automated database backups, admin-panel network restriction and TLS termination.
 

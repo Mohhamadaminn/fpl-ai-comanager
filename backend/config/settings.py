@@ -56,6 +56,7 @@ INSTALLED_APPS = [
     'apps.accounts.apps.AccountsConfig',
     'apps.predictions.apps.PredictionsConfig',
     'apps.notifications.apps.NotificationsConfig',
+    'apps.analytics.apps.AnalyticsConfig',
 
 ]
 
@@ -68,7 +69,12 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # Keep last: counts uses of the public feature endpoints (apps/analytics/recorder.py).
+    'apps.analytics.middleware.FeatureUsageMiddleware',
 ]
+
+# Usage counting (no IP address is stored). Set ANALYTICS_ENABLED=False to switch it off.
+ANALYTICS_ENABLED = os.environ.get('ANALYTICS_ENABLED', 'True') == 'True'
 
 
 AUTH_USER_MODEL = 'accounts.User'
@@ -295,6 +301,10 @@ CELERY_BEAT_SCHEDULE = {
     "weekly-squad-health-check": {
         "task": "apps.notifications.tasks.send_weekly_squad_health_task",
         "schedule": crontab(day_of_week="friday", hour=20, minute=0),
+    },
+    "flush-usage-stats": {
+        "task": "apps.analytics.tasks.flush_usage_stats_task",
+        "schedule": crontab(minute=5),  # hourly; idempotent, copies Redis counters to the database
     },
 }
 

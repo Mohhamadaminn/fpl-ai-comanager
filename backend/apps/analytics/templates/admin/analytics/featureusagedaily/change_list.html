@@ -1,0 +1,59 @@
+{% extends "admin/change_list.html" %}
+
+{% block content %}
+<div class="module" style="margin-bottom:24px">
+  <h2 style="margin:0">
+    Usage, {{ report.start }} to {{ report.end }} (UTC)
+    <span style="float:right;font-weight:normal">
+      {% for r in ranges %}<a href="?days={{ r }}"{% if r == report.days %} style="font-weight:bold"{% endif %}>{{ r }} days</a>{% if not forloop.last %} · {% endif %}{% endfor %}
+    </span>
+  </h2>
+  <table style="width:100%">
+    <thead>
+      <tr><th>Feature</th><th>Calls</th><th>Visitor-days</th><th>Share of visitors</th><th>Avg response</th><th>Errors</th><th>Throttled</th></tr>
+    </thead>
+    <tbody>
+      {% for f in report.features %}
+      <tr>
+        <td>{{ f.label }}</td>
+        <td>{{ f.calls }}</td>
+        <td>{{ f.visitor_days }}</td>
+        <td>{% if f.share is not None %}{{ f.share }}%{% else %}&ndash;{% endif %}</td>
+        <td>{% if f.avg_ms is not None %}{{ f.avg_ms }} ms{% else %}&ndash;{% endif %}</td>
+        <td>{{ f.errors }}</td>
+        <td>{{ f.throttled }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="help" style="padding:8px 10px;margin:0">
+    A visitor-day is one anonymous visitor on one day; the same person on two days counts twice.
+    "Share of visitors" is the feature's visitor-days divided by the site's visitor-days.
+    Numbers are approximate (visitors are counted with a HyperLogLog) and no IP address is stored.
+  </p>
+</div>
+
+<div class="module" style="margin-bottom:24px">
+  <h2 style="margin:0">Per day (calls, visitors in brackets)</h2>
+  <table style="width:100%">
+    <thead>
+      <tr><th>Day</th>{% for label in report.feature_labels %}<th>{{ label }}</th>{% endfor %}</tr>
+    </thead>
+    <tbody>
+      {% for d in report.daily %}
+      <tr>
+        <td>{{ d.date }}</td>
+        {% for c in d.cells %}
+        <td>
+          {{ c.calls }} ({{ c.visitors }})
+          <div style="background:var(--primary, #417690);height:4px;width:{{ c.bar }}%;margin-top:2px"></div>
+        </td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{{ block.super }}
+{% endblock %}

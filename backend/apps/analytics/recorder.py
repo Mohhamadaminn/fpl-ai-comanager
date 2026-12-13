@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 # POST path -> feature name. "visit" is the once-per-session beacon sent by the frontend.
 FEATURE_PATHS = {
     "/api/visit/": "visit",
+    "/api/follow-click/": "instagram_click",
     "/api/compare-players/": "compare",
     "/api/squad-insights/": "squad_check",
     "/api/squad-xp/": "squad_xp",
@@ -27,6 +28,7 @@ FEATURE_PATHS = {
 FEATURES = tuple(FEATURE_PATHS.values())
 FEATURE_LABELS = {
     "visit": "Site visits",
+    "instagram_click": "Instagram banner clicks",
     "compare": "Compare players",
     "squad_check": "Squad Check",
     "squad_xp": "Squad xP",

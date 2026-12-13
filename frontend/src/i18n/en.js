@@ -46,6 +46,9 @@ export default {
   "footer.email": "Email",
   "footer.github": "GitHub",
   "footer.linkedin": "LinkedIn",
+  "footer.instagram": "Instagram",
+  "follow.text": "Gameweek picks and stat breakdowns, every week on Instagram.",
+  "follow.button": "Follow",
   "footer.notAffiliated": "Not affiliated with the Premier League or Fantasy Premier League.",
   "footer.legal":
     "PuckFPL is an independent, unofficial project. It is not affiliated with, endorsed by or connected to the Premier League, Fantasy Premier League or any club or player. All names, logos, player photos and trademarks belong to their respective owners. Data comes from the official FPL API. PuckFPL is a helper tool and does not replace your own decisions. Scores and AI-written verdicts are for information only; they can be wrong and do not guarantee FPL results.",

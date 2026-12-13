@@ -2,15 +2,18 @@ import {
   GITHUB_URL,
   LINKEDIN_URL,
   CONTACT_EMAIL,
+  INSTAGRAM_URL,
 } from "../config/links";
 import { useI18n } from "../i18n";
+import SocialLinks from "./SocialLinks";
 
 function Footer() {
   const { t } = useI18n();
   const links = [
-    GITHUB_URL && { label: t("footer.github"), href: GITHUB_URL },
-    LINKEDIN_URL && { label: t("footer.linkedin"), href: LINKEDIN_URL },
-    CONTACT_EMAIL && { label: t("footer.email"), href: `mailto:${CONTACT_EMAIL}` },
+    INSTAGRAM_URL && { id: "instagram", label: t("footer.instagram"), href: INSTAGRAM_URL },
+    GITHUB_URL && { id: "github", label: t("footer.github"), href: GITHUB_URL },
+    LINKEDIN_URL && { id: "linkedin", label: t("footer.linkedin"), href: LINKEDIN_URL },
+    CONTACT_EMAIL && { id: "email", label: t("footer.email"), href: `mailto:${CONTACT_EMAIL}` },
   ].filter(Boolean);
 
   return (
@@ -20,20 +23,7 @@ function Footer() {
           <strong>PuckFPL</strong> — {t("footer.tagline")}
         </p>
 
-        {links.length > 0 && (
-          <div className="site-footer-links">
-            {links.map((l) => (
-              <a
-                key={l.href}
-                href={l.href}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {l.label}
-              </a>
-            ))}
-          </div>
-        )}
+        {links.length > 0 && <SocialLinks links={links} />}
 
         <p className="site-footer-sub">
           {t("footer.notAffiliated")}

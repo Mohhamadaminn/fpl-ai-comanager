@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import PlayerSearchSelect from "../components/PlayerSearchSelect";
 import SquadCheck from "../components/SquadCheck";
+import FollowBanner from "../components/FollowBanner";
 import PlayerPhoto from "../components/PlayerPhoto";
 import { comparePlayers } from "../api/compare";
 import { useI18n } from "../i18n";
@@ -338,6 +339,8 @@ function ComparePlayers() {
               <p>{result.verdict}</p>
             </div>
           )}
+
+          <FollowBanner />
         </div>
       )}
 

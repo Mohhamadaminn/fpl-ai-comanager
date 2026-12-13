@@ -1098,6 +1098,62 @@
 }
 
 
+/* ---- Follow banner (under results) ---- */
+
+.follow-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 600px;
+  margin: 20px auto 0;
+  padding: 14px 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--bg-alt);
+}
+
+.follow-banner-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent);
+}
+
+.follow-banner-text {
+  flex: 1;
+  margin: 0;
+  text-align: start;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 150%;
+}
+
+.follow-banner-button {
+  flex: none;
+  padding: 8px 16px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.follow-banner-button:hover,
+.follow-banner-button:focus-visible {
+  background: var(--accent-border);
+  border-color: var(--accent);
+}
+
+@media (max-width: 560px) {
+  .follow-banner { flex-wrap: wrap; justify-content: center; }
+  .follow-banner-text { flex-basis: 100%; order: 2; text-align: center; }
+  .follow-banner-button { order: 3; min-height: 44px; display: inline-flex; align-items: center; }
+}
+
+
 /* ---- Footer ---- */
 
 .site-footer {
@@ -1121,21 +1177,31 @@
 
 .site-footer-links {
   display: flex;
-  gap: 20px;
+  gap: 12px;
   justify-content: center;
   flex-wrap: wrap;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
+/* Icon buttons: the glyph takes the text colour and lights up in the accent colour. */
 .site-footer-links a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
   color: var(--text);
-  font-size: 13px;
   text-decoration: none;
-  transition: color 0.2s ease;
+  transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
 }
 
-.site-footer-links a:hover {
+.site-footer-links a:hover,
+.site-footer-links a:focus-visible {
   color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
 }
 
 .site-footer-sub {
@@ -1899,9 +1965,8 @@
   .picker-tab { min-width: 44px; }
 
   .site-footer-links a {
-    display: inline-flex;
-    align-items: center;
-    min-height: 44px;
+    width: 44px;
+    height: 44px;
   }
 
   .squad-input,

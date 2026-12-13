@@ -13,3 +13,8 @@ export function trackVisit() {
   }
   apiClient.post("/visit/").catch(() => {});
 }
+
+// Counts a click on the "follow us on Instagram" banner (a plain counter, nothing identifying is sent).
+export function trackFollowClick() {
+  apiClient.post("/follow-click/").catch(() => {});
+}

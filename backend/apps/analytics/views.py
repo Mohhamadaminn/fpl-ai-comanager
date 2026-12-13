@@ -7,7 +7,7 @@ from apps.fpl_data.throttles import PublicReadThrottle
 
 
 class VisitView(APIView):
-    """Once-per-session beacon from the frontend. The counting itself is done by the middleware;
+    """Beacon from the frontend (site visit, Instagram banner click). The counting itself is done by the middleware;
     this view only has to exist and answer 204. No authentication: an expired token in the browser
     must not turn a page load into a 401."""
 

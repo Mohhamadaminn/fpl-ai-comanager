@@ -43,6 +43,10 @@ class MiddlewareTests(RedisTestCase):
         self.assertEqual(self._counts("visit")["calls"], 1)
         self.assertEqual(self._counts("visit")["ok"], 1)
 
+    def test_follow_banner_click_is_counted(self):
+        self.assertEqual(self._post("/api/follow-click/").status_code, 204)
+        self.assertEqual(self._counts("instagram_click")["calls"], 1)
+
     def test_feature_call_is_counted_with_duration(self):
         with mock.patch("apps.fpl_data.views.compare_players", return_value={"ok": True}):
             self._post("/api/compare-players/", {"player_a_id": 1, "player_b_id": 2})

@@ -4,6 +4,7 @@ import { getSquadExpectedPoints, getSquadInsights } from "../api/compare";
 import { lockScroll } from "../utils/scrollLock";
 import PlayerPhoto from "./PlayerPhoto";
 import SquadXp from "./SquadXp";
+import FollowBanner from "./FollowBanner";
 import { useI18n } from "../i18n";
 import { apiErrorMessage } from "../utils/apiError";
 
@@ -373,6 +374,8 @@ function SquadCheck() {
           )}
         </div>
       )}
+
+      {!loading && (result || xp) && <FollowBanner />}
     </section>
   );
 }

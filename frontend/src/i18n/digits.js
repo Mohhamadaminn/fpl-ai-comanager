@@ -1,6 +1,7 @@
 // Persian digits for the Persian site. The data and the API always use Latin digits (0-9); only what the
 // visitor reads is converted, and only in Persian. Pure functions, tested with `npm test`.
 const PERSIAN = "۰۱۲۳۴۵۶۷۸۹";
+const DECIMAL = "٫";
 const ARABIC_INDIC = /[۰-۹]/g;
 // A word that holds Latin letters, a currency sign, "/" or "_" is a code or a price ("£8.5m", "xGC/90",
 // "ARS"): its digits stay as they are, because converting only the digits would give a half-Persian token.
@@ -9,13 +10,15 @@ const KEEPS_LATIN = /[A-Za-z£$_/@]/;
 export function toPersianDigits(text) {
   return String(text).replace(/\S+/g, (word) => {
     if (!/\d/.test(word) || KEEPS_LATIN.test(word)) return word;
-    // The decimal point stays "." : the Persian separator "٫" is easy to mistake for a slash in small type.
-    return word.replace(/\d/g, (digit) => PERSIAN[digit]);
+    // A decimal point between two digits becomes the Persian decimal separator "٫" (U+066B).
+    return word.replace(/\d/g, (digit) => PERSIAN[digit]).replace(/(?<=[۰-۹])\.(?=[۰-۹])/g, DECIMAL);
   });
 }
 
 export function toLatinDigits(text) {
-  return String(text).replace(ARABIC_INDIC, (digit) => String(PERSIAN.indexOf(digit)));
+  return String(text)
+    .replace(ARABIC_INDIC, (digit) => String(PERSIAN.indexOf(digit)))
+    .replace(/٫/g, ".");
 }
 
 // Text that must never change: inputs (team IDs are typed in Latin digits), e-mail and phone links, code.

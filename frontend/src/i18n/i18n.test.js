@@ -66,15 +66,20 @@ test("Persian pages show Persian digits, English pages keep Latin digits", () =>
 
 test("toPersianDigits converts numbers and decimals", () => {
   assert.equal(toPersianDigits("31 امتیاز (5 بازی)"), "۳۱ امتیاز (۵ بازی)");
-  assert.equal(toPersianDigits("0.54 و 12.5%"), "۰.۵۴ و ۱۲.۵%");
+  assert.equal(toPersianDigits("0.54 و 12.5%"), "۰٫۵۴ و ۱۲٫۵%");
   assert.equal(toPersianDigits("گیم‌ویک‌های 15-17"), "گیم‌ویک‌های ۱۵-۱۷");
 });
 
 test("codes, prices and names keep their Latin digits", () => {
   assert.equal(toPersianDigits("£8.5m"), "£8.5m");
-  assert.equal(toPersianDigits("0.9 xGC/90"), "۰.۹ xGC/90");
+  assert.equal(toPersianDigits("0.9 xGC/90"), "۰٫۹ xGC/90");
   assert.equal(toPersianDigits("xGC/90"), "xGC/90");
   assert.equal(toPersianDigits("https://fpl.com/entry/123"), "https://fpl.com/entry/123");
+});
+
+test("a full stop that ends a sentence is not turned into a decimal separator", () => {
+  assert.equal(toPersianDigits("در گیم‌ویک 5. بعد"), "در گیم‌ویک ۵. بعد");
+  assert.equal(toPersianDigits("1.09"), "۱٫۰۹");
 });
 
 test("toLatinDigits is the exact reverse", () => {

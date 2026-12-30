@@ -801,6 +801,15 @@
   margin: 0;
 }
 
+.compare-verdict p + p {
+  margin-top: 10px;
+}
+
+.compare-verdict-part {
+  color: var(--accent);
+  font-weight: 700;
+}
+
 
 /* ---- Player picker modal ---- */
 

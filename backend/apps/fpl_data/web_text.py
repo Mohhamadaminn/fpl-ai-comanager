@@ -69,7 +69,7 @@ MESSAGES = {
     "label_points_recent": {"en": "Recent Points", "fa": "امتیاز اخیر"},
     "label_xgi_recent": {"en": "Recent xGI", "fa": "xGI اخیر"},
     "label_xgi_season": {"en": "Season xGI", "fa": "xGI فصل"},
-    "label_xgc_season": {"en": "Def. Solidity", "fa": "استحکام دفاعی"},
+    "label_xgc_season": {"en": "Expected Goals Conceded (per 90)", "fa": "گل مورد انتظار خورده (هر 90 دقیقه)"},
     "label_cs_season": {"en": "Clean Sheets", "fa": "کلین‌شیت"},
     "label_bps_recent": {"en": "Shot-stopping (BPS)", "fa": "مهار شوت (BPS)"},
     "label_dc_recent": {"en": "Defensive Actions", "fa": "اقدامات دفاعی"},
@@ -125,6 +125,16 @@ MESSAGES = {
     "pts_total": {"en": "{n} pts", "fa": "{n} امتیاز"},
     "pts_recent_one": {"en": "{points} pts in last game", "fa": "{points} امتیاز در بازی اخیر"},
     "pts_recent_other": {"en": "{points} pts in last {n} games", "fa": "{points} امتیاز در {n} بازی اخیر"},
+    # The form row shows the last games first (that is what the verdict is built on), the season total under it.
+    "pts_window_one": {"en": "in last game", "fa": "در بازی اخیر"},
+    "pts_window_other": {"en": "in last {n} games", "fa": "در {n} بازی اخیر"},
+    "pts_season": {"en": "{n} pts this season", "fa": "{n} امتیاز در کل فصل"},
+
+    # ---- compare: labels of the verdict paragraphs ----
+    "verdict_label_pick": {"en": "The pick", "fa": "انتخاب"},
+    "verdict_label_summary": {"en": "Summary", "fa": "خلاصه"},
+    "verdict_label_other": {"en": "On the other side", "fa": "در سمت دیگر"},
+    "verdict_label_bottom": {"en": "Bottom line", "fa": "جمع‌بندی"},
 
     # ---- compare: status words used inside notes ----
     "status_i": {"en": "injured", "fa": "مصدوم"},

@@ -301,3 +301,49 @@ class VerdictTextRulesTests(SimpleTestCase):
     def test_out_of_ten_text(self):
         self.assertEqual(tr("out_of_10", "en", n=7), "7 / 10")
         self.assertEqual(tr("out_of_10", "fa", n=7), "7 از 10")
+
+
+class VerdictQualityTests(SimpleTestCase):
+    """Numbers in the verdict must come from the data, level aspects must stay unmentioned, and the
+    paragraphs of a verdict must have labels in both languages."""
+
+    ALLOWED = {31.0, 25.0, 5.0, 10.0, 90.0, 1.09, 0.06, 6.0, 16.0}
+
+    def test_numbers_must_be_given_numbers(self):
+        from apps.fpl_data.compare_engine import _numbers_ok
+        self.assertTrue(_numbers_ok("{player_12} has 31 points in his last 5 games to 25.", self.ALLOWED))
+        self.assertTrue(_numbers_ok("{player_12} concedes 1.1 xGC per 90.", self.ALLOWED))   # rounded to one decimal
+        self.assertTrue(_numbers_ok("{player_12} در 5 بازی اخیر ۳۱ امتیاز گرفته.", self.ALLOWED))  # Persian digits read as Latin
+        self.assertFalse(_numbers_ok("{player_12} has 33 points in his last 5 games.", self.ALLOWED))
+        self.assertFalse(_numbers_ok("{player_12} concedes 0.8 per 90.", self.ALLOWED))
+
+    def test_player_ids_in_placeholders_are_not_numbers(self):
+        from apps.fpl_data.compare_engine import _numbers_ok
+        self.assertTrue(_numbers_ok("{player_98765} is ahead of {player_43210}.", set()))
+
+    def test_level_playing_time_is_caught_in_persian_too(self):
+        from apps.fpl_data.compare_engine import _PLAYING_TIME_RE
+        self.assertTrue(_PLAYING_TIME_RE.search("هر دو به طور مساوی زمان بازی می‌کنند."))
+        self.assertTrue(_PLAYING_TIME_RE.search("both are regular starters"))
+        self.assertFalse(_PLAYING_TIME_RE.search("{player_1} در فرم اخیر جلوتر است."))
+
+    def test_defensive_actions_become_an_edge_only_with_a_real_threat(self):
+        from apps.fpl_data.compare_engine import _verdict_edges
+
+        def entry(bonus, active):
+            return {"breakdown": {"dc_recent": {"weight": 0, "score": 50, "bonus": bonus, "active": active}},
+                    "playing_factor": 1.0, "base_score": 50.0}
+        facts = _verdict_edges(entry(4.0, True), entry(1.0, True))
+        self.assertEqual(facts["truth"]["dc_recent"], "winner")
+        facts = _verdict_edges(entry(0.0, False), entry(0.0, False))
+        self.assertNotIn("dc_recent", facts["truth"])
+
+    def test_verdict_parts_have_labels_in_both_languages(self):
+        from apps.fpl_data.compare_engine import _parts_text, _verdict_parts
+        fields = {"pick": "A.", "other_side": "", "bottom_line": "B."}
+        for lang in ("en", "fa"):
+            parts = _verdict_parts(fields, lang, False)
+            self.assertEqual([p["key"] for p in parts], ["pick", "bottom_line"])   # the empty field is dropped
+            self.assertTrue(all(p["label"] for p in parts))
+            self.assertEqual(_parts_text(parts), "A. B.")
+        self.assertEqual(_verdict_parts(fields, "en", True)[0]["label"], "Summary")

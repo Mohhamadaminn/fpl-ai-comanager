@@ -336,7 +336,15 @@ function ComparePlayers() {
           {result.verdict && (
             <div className="compare-verdict">
               <span className="compare-verdict-label">{t("compare.verdict")}</span>
-              <p>{result.verdict}</p>
+              {result.verdict_parts?.length ? (
+                result.verdict_parts.map((part) => (
+                  <p key={part.key}>
+                    <strong className="compare-verdict-part">{part.label}:</strong> {part.text}
+                  </p>
+                ))
+              ) : (
+                <p>{result.verdict}</p>
+              )}
             </div>
           )}
 

@@ -518,18 +518,28 @@ COMPARISON_RESPONSE_SCHEMA = {
     "schema": {
         "type": "object",
         "properties": {
-            "verdict": {
+            "pick": {
                 "type": "string",
                 "minLength": 1,
                 "description": (
-                    "2-3 natural, conversational sentences explaining why the winner is the "
-                    "better pick between these two same-position players — like a knowledgeable "
-                    "friend giving advice, not a stats readout. Base it only on the edges given "
-                    "in the input. Whenever you refer to a player, use the placeholder "
-                    "{player_<id>} (e.g. {player_123}) with the id from the input data — NEVER "
-                    "write a player's actual name. Cite 1-2 of the most compelling points "
-                    "described in plain words, never as raw 'label number' pairs "
-                    "(e.g. never 'form 8.0' or 'xGI 4.2')."
+                    "One natural sentence with the call and its main reason, backed by one or two exact "
+                    "figures from the input (always with what they measure). Whenever you refer to a "
+                    "player, use the placeholder {player_<id>} (e.g. {player_123}) with the id from the "
+                    "input data - NEVER write a player's actual name. No internal aspect codes."
+                ),
+            },
+            "other_side": {
+                "type": "string",
+                "description": (
+                    "One sentence on where the other player is ahead, or an empty string when there is "
+                    "nothing to say. Same placeholder and figure rules as pick."
+                ),
+            },
+            "bottom_line": {
+                "type": "string",
+                "description": (
+                    "One short sentence on which player suits which need, based only on the given edges, "
+                    "or an empty string. Same placeholder and figure rules as pick."
                 ),
             },
             "claims": {
@@ -554,7 +564,7 @@ COMPARISON_RESPONSE_SCHEMA = {
                 },
             },
         },
-        "required": ["verdict", "claims"],
+        "required": ["pick", "other_side", "bottom_line", "claims"],
         "additionalProperties": False,
     },
 }

@@ -179,7 +179,7 @@ METRICS = {
     "points_recent": {"label": "Recent Points", "num": "last_points", "den": "last_minutes", "lower": False},
     "xgi_recent": {"label": f"Recent xGI", "num": "last_xgi", "den": "last_minutes", "lower": False},
     "xgi_season": {"label": "Season xGI", "num": "season_xgi", "den": "season_minutes", "lower": False},
-    "xgc_season": {"label": "Def. Solidity", "num": "season_xgc", "den": "season_minutes", "lower": True},
+    "xgc_season": {"label": "Expected Goals Conceded (per 90)", "num": "season_xgc", "den": "season_minutes", "lower": True},
     "cs_season": {"label": "Clean Sheets", "num": "season_cs", "den": "season_minutes", "lower": False},
     "bps_recent": {"label": "Shot-stopping (BPS)", "num": "last_bps", "den": "last_minutes", "lower": False},
     "dc_recent": {"label": "Defensive Actions", "num": "last_dc", "den": "last_minutes", "lower": False},
@@ -1034,12 +1034,15 @@ def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minut
     if "team_strength" in breakdown:
         breakdown["team_strength"]["display"] = tr("out_of_10", lang, n=round(breakdown["team_strength"]["score"] / 10))
     if "fixtures_fdr" in breakdown:
+        # Same number the score uses (official FDR blended with how strong each opponent really is), so the
+        # table can no longer disagree with the score or the verdict. No fixture at all -> "No upcoming fixture".
         breakdown["fixtures_fdr"]["display"] = (
-            tr("out_of_10", lang, n=round((5 - avg_fdr) / 4 * 10))      # FDR 1 (easiest) -> 10, FDR 5 -> 0
-            if avg_fdr is not None else tr("no_upcoming_fixture", lang)
+            tr("out_of_10", lang, n=round(breakdown["fixtures_fdr"]["score"] / 10))
+            if fixture_list else tr("no_upcoming_fixture", lang)
         )
     if "xgc_season" in breakdown:
-        breakdown["xgc_season"]["display"] = f"{breakdown['xgc_season']['value']} xGC/90"
+        # The unit is in the row label now; a cell that mixes a number and Latin letters gets scrambled in RTL.
+        breakdown["xgc_season"]["display"] = f"{breakdown['xgc_season']['value']:.2f}"
 
     if "form" in breakdown:
         games = int(stats["last_apps"])
@@ -1053,10 +1056,12 @@ def _score_player(player, agg, window_ids, population, fixture_ctx, ignore_minut
             "hauls": hauls,
             "recent_points_per_game": round(total / games, 2) if games else 0.0,
             "season_points_per_game": round(form_season, 2),
-            # Season total first, the last games in brackets underneath ("112 pts" / "(31 pts in last 5 games)").
-            "display": (tr("pts_total", lang, n=int(player.total_points))
-                        + " · "
-                        + "(" + tr_plural("pts_recent", games, lang, points=total) + ")"),
+            # The last games first, big ("31 pts"), then what window that is and the season total under it.
+            "display": " · ".join((
+                tr("pts_total", lang, n=total),
+                tr("pts_window_one" if games == 1 else "pts_window_other", lang, n=games),
+                tr("pts_season", lang, n=int(player.total_points)),
+            )),
         })
 
     if position in DC_BONUS_MAX:                                              # CHANGED (was == "MID")
@@ -1269,13 +1274,13 @@ def compare_players(player_a_id: int, player_b_id: int, lang: str = "en", horizo
     close_call = False if ruled_out_override else (tie or margin < CLOSE_CALL_MARGIN)
 
     try:
-        verdict = generate_comparison_verdict(
+        verdict, verdict_parts = generate_comparison_verdict(
             entry_a, entry_b, winner_id, gameweek, lang, close_call, horizon,
             ruled_out_override=ruled_out_override, tie=tie,
         )
     except Exception:
         logger.exception("Comparison verdict generation failed")
-        verdict = ""
+        verdict, verdict_parts = "", []
 
     covered = fixture_ctx["gameweeks"]
     label = gameweek.name if len(covered) == 1 else f"Gameweeks {covered[0]}-{covered[-1]}"
@@ -1290,6 +1295,7 @@ def compare_players(player_a_id: int, player_b_id: int, lang: str = "en", horizo
         "caution": caution,
         "players": {str(entry_a["id"]): entry_a, str(entry_b["id"]): entry_b},
         "verdict": verdict,
+        "verdict_parts": verdict_parts,   # [{"key", "label", "text"}]; empty for the plain fallback sentence
     }
 
 
@@ -1330,7 +1336,11 @@ ASPECT_WORDS = {
         "playing_time": "دقایق بازی",
     },
 }
-_PLAYING_TIME_RE = re.compile(r"\bminutes?\b|playing time|rotat|starting (?:place|spot|role)|bench|دقیقه|دقایق|نیمکت|چرخش", re.I)
+_PLAYING_TIME_RE = re.compile(
+    r"\bminutes?\b|playing time|game time|rotat|starting (?:place|spot|role)|\bstarters?\b|regular|bench|"
+    r"دقیقه|دقایق|نیمکت|چرخش|زمان بازی|وقت بازی|ترکیب (?:ثابت|اصلی)|ثابت",
+    re.I,
+)
 
 
 def _role(points):
@@ -1351,6 +1361,9 @@ def _verdict_edges(winner, other, lang="en"):
         if weight <= 0 or o is None or w.get("score") is None or o.get("score") is None:
             continue
         points[key] = weight * (w["score"] - o["score"])
+    w_dc, o_dc = winner["breakdown"].get("dc_recent"), other["breakdown"].get("dc_recent")
+    if w_dc and o_dc and (w_dc.get("active") or o_dc.get("active")):
+        points["dc_recent"] = (w_dc.get("bonus") or 0.0) - (o_dc.get("bonus") or 0.0)
     gap = winner["playing_factor"] - other["playing_factor"]
     avg_base = (winner["base_score"] + other["base_score"]) / 2
     points["playing_time"] = gap * avg_base if abs(gap) >= PLAYING_TIME_GAP else 0.0
@@ -1371,6 +1384,62 @@ def _verdict_edges(winner, other, lang="en"):
     }
 
 
+_FIGURE_SOURCES = (
+    ("xgi_recent", "expected_goal_involvements_per_90_last_games"),
+    ("xgi_season", "expected_goal_involvements_per_90_season"),
+    ("xgc_season", "expected_goals_conceded_per_90_season"),
+    ("dc_recent", "defensive_actions_per_game_last_games"),
+)
+
+
+def _verdict_figures(entry):
+    """The exact numbers the verdict may quote. The same values are what the page shows, so a figure in
+    the text can always be found in the table. Anything not listed here must not appear in the text."""
+    breakdown, form = entry["breakdown"], entry["breakdown"]["form"]
+    figures = {
+        "points_in_last_games": form["recent_points"],
+        "games_counted": form["games"],
+        "points_this_season": form["season_points"],
+    }
+    for key, name in _FIGURE_SOURCES:
+        value = breakdown.get(key, {}).get("value")
+        if value is not None:
+            figures[name] = value
+    for key, name in (("team_strength", "team_strength_out_of_10"), ("fixtures_fdr", "fixture_ease_out_of_10")):
+        score = breakdown.get(key, {}).get("score")
+        if score is not None and (key != "fixtures_fdr" or entry["fixtures"]):
+            figures[name] = round(score / 10)
+    return figures
+
+
+PRICE_GAP_WORTH_MENTIONING = 0.5   # in £m: a smaller gap is not worth a sentence
+
+
+def _comparison_figures(entry_a, entry_b):
+    """Differences the verdict may quote (so the model never has to do arithmetic)."""
+    out = {}
+    gap = abs(entry_a["breakdown"]["form"]["recent_points"] - entry_b["breakdown"]["form"]["recent_points"])
+    if gap:
+        out["points_gap_in_last_games"] = gap
+    price_gap = round(abs(entry_a["price"] - entry_b["price"]), 1)
+    if price_gap >= PRICE_GAP_WORTH_MENTIONING:
+        cheaper = entry_a if entry_a["price"] < entry_b["price"] else entry_b
+        out["price_gap_million"] = price_gap
+        out["cheaper_player_id"] = cheaper["id"]
+    return out
+
+
+def _numbers_ok(text, allowed):
+    """True when every number in the text is one we gave the model (or a rounding of it to one decimal).
+    Player placeholders hold ids, so they are removed first; Persian digits are read as Latin."""
+    plain = _PLACEHOLDER_RE.sub("", text).translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٫", "0123456789."))
+    for token in re.findall(r"\d+(?:\.\d+)?", plain):
+        value = float(token)
+        if not any(abs(value - a) <= 0.006 or abs(value - round(a, 1)) <= 0.006 for a in allowed):
+            return False
+    return True
+
+
 def _verdict_player(entry, covered):
     """Plain facts about one player. No raw minutes, no FDR numbers and no fixture list: fixture
     quality and playing time are already decided in the edges."""
@@ -1380,6 +1449,7 @@ def _verdict_player(entry, covered):
         "team": entry["team"],
         "position": entry["position"],
         "price_million": entry["price"],
+        "figures": _verdict_figures(entry),
         "recent_games": {
             "games": form["games"],
             "points": form["recent_points"],
@@ -1396,10 +1466,20 @@ def _verdict_player(entry, covered):
 
 PERSIAN_STYLE = (
     "Write natural, fluent, polite written Persian (standard Persian, not colloquial), the way a Persian football "
-    "analyst writes for fans: short clear sentences, no word-for-word translation from English. Use NO English "
-    "words, abbreviations or technical terms at all: say everything in plain Persian (for example use the "
-    "\"meaning\" text of an aspect). Refer to players only with their {player_<id>} placeholder. Use the Persian "
-    "comma \"،\", put a space after every punctuation mark, and keep numbers in Latin digits."
+    "analyst talks to fans: warm, concrete, short sentences, never stiff or bureaucratic, and never a "
+    "word-for-word translation from English (avoid phrases like \"برتری واضحی دارد\" or \"از نظر مشارکت گل\"; "
+    "say what happened instead). Use NO English words, abbreviations or technical terms at all: say everything "
+    "in plain Persian (for example use the \"meaning\" text of an aspect; say \"گل و پاس گل مورد انتظار\", not xGI). "
+    "Refer to players only with their {player_<id>} placeholder. Use the Persian comma \"،\", put a space after "
+    "every punctuation mark, and keep numbers in Latin digits with a full stop as the decimal point. "
+    "Style example only (never reuse its facts or numbers): \"{player_1} در 5 بازی اخیر 31 امتیاز گرفته و "
+    "{player_2} فقط 25؛ شانس گل و پاس گلش هم بیشتر است.\""
+)
+ENGLISH_STYLE = (
+    "Write like a knowledgeable friend explaining to a beginner: plain words, concrete, no filler (no "
+    "\"overall\", \"it is worth noting\", \"in conclusion\"), no stacked hedging. Style example only (never reuse "
+    "its facts or numbers): \"{player_1} has 31 points in his last 5 games to {player_2}'s 25, and creates "
+    "better chances.\""
 )
 _ASPECT_CODE_RE = re.compile(
     r"xgi_?recent|xgi_?season|xgc_?season|cs_?season|bps_?recent|dc_?recent|team_?strength|fixtures_?fdr|"
@@ -1476,9 +1556,34 @@ def _fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override
     return text
 
 
+VERDICT_PARTS = (            # (field in the LLM answer, label key)
+    ("pick", "verdict_label_pick"),
+    ("other_side", "verdict_label_other"),
+    ("bottom_line", "verdict_label_bottom"),
+)
+
+
+def _verdict_parts(fields, lang, summary_only):
+    """The non-empty fields of the LLM answer as [{"key", "label", "text"}], in reading order."""
+    parts = []
+    for key, label_key in VERDICT_PARTS:
+        text = (fields.get(key) or "").strip()
+        if text:
+            if key == "pick" and summary_only:
+                label_key = "verdict_label_summary"
+            parts.append({"key": key, "label": tr(label_key, lang), "text": text})
+    return parts
+
+
+def _parts_text(parts):
+    return " ".join(p["text"] for p in parts)
+
+
 def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, gameweek,
                                 lang: str = "en", close_call: bool = False, horizon: int = 1,
-                                ruled_out_override: bool = False, tie: bool = False) -> str:
+                                ruled_out_override: bool = False, tie: bool = False):
+    """Returns (verdict text, parts). `parts` is [{"key", "label", "text"}] for the structured LLM answer and
+    [] for the plain fallback sentence (the page then shows the text alone)."""
     first, second = sorted([entry_a, entry_b], key=lambda e: e["id"])
     winner, other = (entry_a, entry_b) if entry_a["id"] == winner_id else (entry_b, entry_a)
     other_id = other["id"]
@@ -1486,6 +1591,7 @@ def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, ga
     both_weak = all(e["breakdown"]["form"]["score"] < WEAK_FORM_PERCENTILE for e in (entry_a, entry_b))
     has_notes = any(e["notes"] for e in (entry_a, entry_b))
     facts = _verdict_edges(winner, other, lang)
+    summary_only = tie or both_out
 
     # The key includes a fingerprint of everything that drives the verdict, so a cached
     # verdict is discarded automatically when scores, price or availability change.
@@ -1494,19 +1600,24 @@ def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, ga
             str(x)
             for e in (first, second)
             for x in (e["score"], e["price"], e["availability"]["multiplier"], e["availability"]["status"],
-                      "/".join(n["type"] + n["level"] for n in e["notes"]))
+                      "/".join(n["type"] + n["level"] for n in e["notes"]),
+                      json.dumps(_verdict_figures(e), sort_keys=True))
         ).encode("utf-8")
         + f"|{int(close_call)}|{horizon}|{int(ruled_out_override)}|{int(both_out)}|{int(both_weak)}|{int(tie)}|{winner_id}".encode("utf-8")
         + json.dumps(facts["truth"], sort_keys=True).encode("utf-8")
     ).hexdigest()[:12]
-    cache_key = f"compare:verdict:v12:{first['id']}:{second['id']}:{gameweek.id}:{horizon}:{lang}:{fingerprint}"
+    cache_key = f"compare:verdict:v13:{first['id']}:{second['id']}:{gameweek.id}:{horizon}:{lang}:{fingerprint}"
     try:
         cached = redis_client.get(cache_key)
     except Exception:
         logger.warning("Verdict cache read failed", exc_info=True)
         cached = None
     if cached:
-        return cached.decode("utf-8")
+        try:
+            parts = json.loads(cached.decode("utf-8"))["parts"]
+            return _parts_text(parts), parts
+        except Exception:
+            logger.warning("Verdict cache entry unreadable", exc_info=True)
 
     id_to_name = {entry_a["id"]: entry_a["name"], entry_b["id"]: entry_b["name"]}
 
@@ -1514,8 +1625,14 @@ def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, ga
         return sanitize_markdown(_substitute_player_placeholders(text, id_to_name))
 
     language_word = "Persian" if lang == "fa" else "English"
-    language_style = PERSIAN_STYLE if lang == "fa" else ""
+    language_style = PERSIAN_STYLE if lang == "fa" else ENGLISH_STYLE
     covered = [g for g in range(gameweek.fpl_id, gameweek.fpl_id + horizon) if g <= 38]
+    comparison_figures = _comparison_figures(entry_a, entry_b)
+    players = {str(e["id"]): _verdict_player(e, covered) for e in (entry_a, entry_b)}
+    # Every number the text may contain; anything else means the model made a number up.
+    allowed_numbers = {10.0, 90.0, float(horizon), *map(float, covered)}
+    for source in (*(p["figures"] for p in players.values()), comparison_figures):
+        allowed_numbers.update(float(v) for k, v in source.items() if k != "cheaper_player_id")
     summary = {
         "winner_id": winner_id,
         "other_id": other_id,
@@ -1524,7 +1641,8 @@ def generate_comparison_verdict(entry_a: dict, entry_b: dict, winner_id: int, ga
         "edges": facts["edges"],
         "level_on": [{"aspect": k, "meaning": ASPECT_WORDS.get(lang, ASPECT_WORDS["en"])[k]} for k in facts["level_on"]],
         "what_keeps_it_close": facts["keeps_it_close"],
-        "players": {str(e["id"]): _verdict_player(e, covered) for e in (entry_a, entry_b)},
+        "players": players,
+        "comparison_figures": comparison_figures,
     }
 
     if ruled_out_override:
@@ -1564,7 +1682,13 @@ This is only about that period, not the long term.
 {json.dumps(summary, indent=2)}
 
 {lead}
-Write a short verdict (2-3 sentences) in {language_word}.
+Write the verdict in {language_word} as three short fields, about 3-4 sentences in total:
+- "pick": ONE sentence with the call itself and its main reason, backed by one or two exact figures.
+- "other_side": ONE sentence on where the other player is ahead (an edge where "ahead" is "other"), as a
+  comparison. Empty string "" if there is no such edge, or if a player is ruled out.
+- "bottom_line": ONE short sentence that tells the reader which player suits which need, for example who to
+  pick for steady attacking returns and who for a safer defence, using only the edges. Empty string "" if a
+  player is ruled out. Do not repeat the other two fields.
 {language_style}
 
 How to use the data:
@@ -1574,13 +1698,19 @@ How to use the data:
   ("winner" = player {winner_id}, "other" = player {other_id}) and by how much ("clearly" or "slightly").
   Base the verdict ONLY on these edges: never contradict a direction, never claim an edge on an aspect
   listed in "level_on", and never compare raw statistics yourself.
+- Numbers: you may quote a figure only if it appears in "players[id].figures" or "comparison_figures",
+  exactly as given (rounding to one decimal is fine), and always with what it measures ("31 points in his last
+  5 games", never a bare "31"). Never calculate, estimate or invent a number. Prefer a figure that supports an
+  edge you mention. A figure from "figures" is only worth quoting if it backs a direction in "edges".
+- Never list things the two players have in common and never pad: if an aspect is in "level_on" leave it out.
 - Give the 1-2 most relevant reasons as comparisons between the two players ("A is ahead of B on ...").
   Do not describe either player in absolute terms (strong, poor, ...), only compared with the other,
   unless both_players_in_poor_recent_form says otherwise.
 - The aspect "fixtures_fdr" already weighs every fixture in the period, home or away, and how strong each
   opponent really is. Do not judge the fixtures yourself and do not name individual opponents.
-- If "playing_time" is in "level_on", both are regular starters: do not mention minutes, rotation or
-  playing time at all. Never speculate about future minutes, form or fixtures.
+- If "playing_time" is in "level_on", both are regular starters: do not mention minutes, rotation, starting
+  places or playing time at all, not even to say they are equal. Never speculate about future minutes, form or
+  fixtures.
 - If a team has no fixture ("no_fixture_in_gameweeks") or a double gameweek, say so.
 - The score is pure performance and does NOT include injuries. If the higher-scoring player is
   injured, suspended or doubtful, say so clearly: it matters more than the score. If a player has
@@ -1588,8 +1718,9 @@ How to use the data:
   most important point in simple words a beginner understands.
 - Do not describe a player as weaker just because he missed recent gameweeks (for example through
   injury): judge him on how he performed in the games he played.
-- Price is NOT part of the score. Mention the price difference only when it is large, as budget
-  context for the reader, never as a reason a player performs better.
+- Price is NOT part of the score. Mention it only when "comparison_figures" has "price_gap_million", as budget
+  context in "bottom_line" (for example that the cheaper player frees up money), never as a reason a player
+  performs better.
 
 Whenever you refer to a player, use {{player_<id>}} (e.g. {{player_{winner_id}}}) - never write
 their actual name.
@@ -1598,7 +1729,6 @@ Finally fill "claims": one entry for every aspect your verdict says someone is a
 """
 
     checked = not (ruled_out_override or both_out)
-    verdict = ""
     for _ in range(VERDICT_ATTEMPTS):
         # Every attempt is one LLM call: stop (and use the template verdict) when the global budget is used
         # up or the LLM failed a moment ago.
@@ -1621,18 +1751,24 @@ Finally fill "claims": one entry for every aspect your verdict says someone is a
                 llm_record_failure()
                 break      # the service is struggling: a second attempt right away would only wait again
             continue
-        text = (parsed.get("verdict") or "").strip()
-        if text and not _verdict_clean(text, lang):
+        parts = _verdict_parts(parsed, lang, summary_only)
+        text = _parts_text(parts)
+        if not text:
+            continue
+        if not _verdict_clean(text, lang):
             logger.warning("Verdict rejected (codes or foreign words in the text): %r", text[:200])
             continue
-        if text and (not checked or _verdict_consistent(text, parsed.get("claims") or [], facts, has_notes)):
-            verdict = finish(text)
+        if not _numbers_ok(text, allowed_numbers):
+            logger.warning("Verdict rejected (a number that was not given): %r", text[:200])
+            continue
+        if not checked or _verdict_consistent(text, parsed.get("claims") or [], facts, has_notes):
+            parts = [{**p, "text": finish(p["text"])} for p in parts]
             try:
-                redis_client.set(cache_key, verdict, ex=VERDICT_TTL)
+                redis_client.set(cache_key, json.dumps({"parts": parts}), ex=VERDICT_TTL)
             except Exception:
                 logger.warning("Verdict cache write failed", exc_info=True)
-            return verdict
+            return _parts_text(parts), parts
         logger.warning("Verdict rejected by the consistency check: %r", text[:200])
 
     # Not cached: a transient failure should not hide a good LLM verdict for hours.
-    return finish(_fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override, both_out, tie))
+    return finish(_fallback_verdict(winner, other, facts, lang, close_call, ruled_out_override, both_out, tie)), []
